@@ -62,16 +62,18 @@ def _roll(prob_pct: float) -> bool:
 
 
 def _click_foryou_nav_if_present(page) -> None:
-    """For You / Рекомендации в сайдбаре — чтобы не остаться на Подписках."""
+    """For You / Рекомендации — сначала нижняя кнопка ленты, затем сайдбар."""
+    for_you_label = re.compile(
+        r"^\s*(for you|рекомендации|для вас)\s*$", re.I
+    )
+    tux_label = page.locator(".TUXButton-label").filter(has_text=for_you_label)
     locators = (
+        tux_label.locator("xpath=ancestor::button[1]"),
+        tux_label,
         page.locator('a[data-e2e="nav-foryou"]'),
         page.locator('[data-e2e="nav-foryou"]'),
-        page.get_by_role(
-            "link", name=re.compile(r"^(for you|рекомендации)$", re.I)
-        ),
-        page.get_by_role(
-            "button", name=re.compile(r"^(for you|рекомендации)$", re.I)
-        ),
+        page.get_by_role("link", name=for_you_label),
+        page.get_by_role("button", name=for_you_label),
         page.locator(
             'a[aria-label="For You" i], a[aria-label="Рекомендации" i]'
         ),

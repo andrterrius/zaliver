@@ -4573,6 +4573,13 @@ class MainWindow(QWidget):
         tiktok_upload_warmup_cb = QCheckBox("Прогрев TikTok перед заливом")
         tiktok_upload_warmup_cb.setToolTip("Перед каждым видео смотреть рекомендации TikTok. Длительность задаётся в настройках.")
         tiktok_upload_warmup_cb.setVisible(self._platform in (PLATFORM_TIKTOK, PLATFORM_YT_INST_TT))
+        tiktok_recommend_music_cb = QCheckBox("Подставить музыку из рекомендаций")
+        tiktok_recommend_music_cb.setToolTip(
+            "В редакторе Sounds выбрать случайный трек из первых пяти рекомендаций и сохранить."
+        )
+        tiktok_recommend_music_cb.setVisible(
+            self._platform in (PLATFORM_TIKTOK, PLATFORM_YT_INST_TT)
+        )
 
         schedule_publish_cb = QCheckBox("Опубликовать в отложку")
         schedule_publish_cb.setChecked(False)
@@ -5154,7 +5161,13 @@ class MainWindow(QWidget):
         profiles_col_l.addLayout(dlg_sel_row)
         profiles_col_l.addWidget(lw, 1)
 
-        grid.addWidget(tiktok_upload_warmup_cb, 8, 1)
+        tiktok_opts = QWidget()
+        tiktok_opts_layout = QVBoxLayout(tiktok_opts)
+        tiktok_opts_layout.setContentsMargins(0, 0, 0, 0)
+        tiktok_opts_layout.setSpacing(4)
+        tiktok_opts_layout.addWidget(tiktok_upload_warmup_cb)
+        tiktok_opts_layout.addWidget(tiktok_recommend_music_cb)
+        grid.addWidget(tiktok_opts, 8, 1)
         grid.addWidget(QLabel("Профили:"), 9, 0, Qt.AlignmentFlag.AlignTop)
         grid.addWidget(profiles_col, 9, 1)
         dialog_layout.addWidget(btns)
@@ -5275,6 +5288,7 @@ class MainWindow(QWidget):
                 "schedule_publish": schedule_publish,
                 "schedule_times_iso": schedule_times_iso,
                 "tiktok_upload_warmup": tiktok_upload_warmup_cb.isChecked(),
+                "tiktok_recommend_music": tiktok_recommend_music_cb.isChecked(),
                 "schedule_warmup_shorts": schedule_warmup_shorts,
                 "schedule_warmup_shorts_recommendations": schedule_warmup_shorts_recommendations,
                 "schedule_warmup_search_query": schedule_warmup_search_query,
@@ -5300,6 +5314,7 @@ class MainWindow(QWidget):
             "schedule_publish": schedule_publish,
             "schedule_times_iso": schedule_times_iso,
                 "tiktok_upload_warmup": tiktok_upload_warmup_cb.isChecked(),
+                "tiktok_recommend_music": tiktok_recommend_music_cb.isChecked(),
             "schedule_warmup_shorts": schedule_warmup_shorts,
             "schedule_warmup_shorts_recommendations": schedule_warmup_shorts_recommendations,
             "schedule_warmup_search_query": schedule_warmup_search_query,
@@ -13360,6 +13375,7 @@ class MainWindow(QWidget):
         schedule_times = list(upload_req.schedule_times)
         schedule_batch_size = len(schedule_times)
         tiktok_warmup_minutes = max(1, self._settings.value("tiktok/upload_warmup_minutes", 10, type=int)) if pending.get("tiktok_upload_warmup") else 0
+        tiktok_recommend_music = bool(pending.get("tiktok_recommend_music"))
         schedule_warmup_shorts = upload_req.schedule_warmup_shorts
         schedule_warmup_shorts_recommendations = (
             upload_req.schedule_warmup_shorts_recommendations
@@ -14140,6 +14156,7 @@ class MainWindow(QWidget):
                     crop_aspect=ig_crop_aspect,
                     include_tiktok=bool(user_wants_tiktok),
                     tiktok_warmup_minutes=tiktok_warmup_minutes,
+                    tiktok_recommend_music=tiktok_recommend_music,
                     tt_session_login=tt_login,
                     tt_session_password=tt_pwd,
                     tt_session_twofa=tt_2fa,
@@ -14341,6 +14358,7 @@ class MainWindow(QWidget):
                 )
                 if self._platform == PLATFORM_TIKTOK:
                     ig_kw["warmup_minutes"] = tiktok_warmup_minutes
+                    ig_kw["recommend_music"] = tiktok_recommend_music
                     ig_kw["schedule_publish_at"] = task.schedule_publish_at
                     expanded_batch = None
                     if task.scheduled_batch:

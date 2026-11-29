@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import random
 import re
 import threading
 import time
@@ -2006,24 +2007,70 @@ def _move_caption_caret_to_end(area) -> None:
     )
 
 
-def _click_first_mention_user(page, username: str) -> bool:
-    """Дождаться окна упоминаний и нажать первую строку пользователя."""
-    _log(f"TikToks upload: упоминание @{username} — ждём окно и берём первого.")
-    item = page.locator(".mention-list-popover .mention-suggestion-item").first
+def _mention_row_handle(user_id_text: str) -> str:
+    """Ник из строки списка: «name · 1.2M follower» → name."""
+    raw = (user_id_text or "").strip().lstrip("@")
+    for sep in ("·", "•", "・"):
+        if sep in raw:
+            raw = raw.split(sep, 1)[0]
+            break
+    return raw.strip().lstrip("@")
+
+
+def _click_mention_user(page, username: str) -> bool:
+    """Нажать видимую строку с этим ником. Если её нет — первую в списке."""
+    wanted = (username or "").strip().lstrip("@")
+    _log(f"TikToks upload: упоминание @{wanted} — ищем среди видимых.")
+    items = page.locator(".mention-list-popover .mention-suggestion-item")
     deadline = time.monotonic() + _MENTION_POPUP_TIMEOUT_S
     clicked = False
-    while time.monotonic() < deadline:
+    while time.monotonic() < deadline and not clicked:
         try:
-            if int(item.count()) > 0 and item.is_visible():
-                item.click(timeout=2_000)
-                clicked = True
-                break
-        except Exception as exc:
-            _log(f"TikToks upload: клик по первому упоминанию @{username}: {exc!r}")
-        try:
-            page.wait_for_timeout(150)
+            count = int(items.count())
         except Exception:
-            time.sleep(0.15)
+            count = 0
+        visible = []
+        for index in range(count):
+            row = items.nth(index)
+            try:
+                if row.is_visible():
+                    visible.append(row)
+            except Exception:
+                continue
+        if not visible:
+            try:
+                page.wait_for_timeout(150)
+            except Exception:
+                time.sleep(0.15)
+            continue
+        target = None
+        for row in visible:
+            handle = ""
+            try:
+                uid = row.locator(".user-id")
+                if int(uid.count()) > 0:
+                    handle = _mention_row_handle(uid.first.inner_text(timeout=500))
+            except Exception:
+                handle = ""
+            if handle.casefold() == wanted.casefold():
+                target = row
+                _log(f"TikToks upload: упоминание @{wanted} найдено в списке.")
+                break
+        if target is None:
+            target = visible[0]
+            _log(
+                f"TikToks upload: @{wanted} среди видимых нет — "
+                "берём первого."
+            )
+        try:
+            target.click(timeout=2_000)
+            clicked = True
+        except Exception as exc:
+            _log(f"TikToks upload: клик по упоминанию @{wanted}: {exc!r}")
+            try:
+                page.wait_for_timeout(150)
+            except Exception:
+                time.sleep(0.15)
     if not clicked:
         _log(f"TikToks upload: окно упоминаний для @{username} не дало пользователя.")
         return False
@@ -2054,7 +2101,7 @@ def _type_caption_with_mentions(page, area, text: str) -> bool:
         username = match.group(1)
         _move_caption_caret_to_end(area)
         page.keyboard.type("@" + username, delay=_MENTION_KEY_DELAY_MS)
-        if not _click_first_mention_user(page, username):
+        if not _click_mention_user(page, username):
             return False
         last = match.end()
     tail = text[last:]
@@ -2339,10 +2386,13 @@ def _verify_or_refill_caption(
     if area is None:
         return False
     got = _read_caption_text(area)
-    if not _caption_has_mentions(text) and _caption_write_ok(
-        text, got, video_stem=video_stem
-    ):
+    if _caption_has_mentions(text):
+        already_ok = _caption_mention_text_ok(text, got, video_stem=video_stem)
+    else:
+        already_ok = _caption_write_ok(text, got, video_stem=video_stem)
+    if already_ok:
         _CAPTION_SKIP_NONEMPTY_LOG = ""
+        _log("TikToks upload: описание уже стоит — не переписываем.")
         return True
     if not _caption_is_empty_now(page, area):
         if not _clear_caption_field(page, area):
@@ -3717,6 +3767,100 @@ def _apply_tiktok_schedule(page, when: datetime) -> None:
         )
 
 
+def _apply_recommended_tiktok_music(page) -> None:
+    """Sounds → случайный трек из первых пяти рекомендаций → Save."""
+    _log("TikToks upload: открываем Sounds…")
+    sounds = page.locator('button[data-button-name="sounds"]').first
+    try:
+        sounds.click(timeout=15_000)
+    except Exception as exc:
+        raise TikTokReelsUploadError(
+            f"Не удалось открыть Sounds: {exc}"
+        ) from exc
+    items = page.locator(".MusicPanelMusicItem__wrap")
+    deadline = time.monotonic() + 20.0
+    available = 0
+    while time.monotonic() < deadline:
+        try:
+            available = int(items.count())
+        except Exception:
+            available = 0
+        if available > 0:
+            break
+        page.wait_for_timeout(200)
+    if available <= 0:
+        raise TikTokReelsUploadError(
+            "Список рекомендаций музыки не появился."
+        )
+    pick = random.randint(0, min(5, available) - 1)
+    row = items.nth(pick)
+    title = ""
+    try:
+        title = (
+            row.locator(".MusicPanelMusicItem__infoBasicTitle").inner_text(
+                timeout=2_000
+            )
+            or ""
+        ).strip()
+    except Exception:
+        title = ""
+    _log(f"TikToks upload: музыка из рекомендаций #{pick + 1} {title!r}.")
+    tracks = page.locator('[data-mov-timeline-el-type="track"]')
+    try:
+        before = int(tracks.count())
+    except Exception:
+        before = 0
+    try:
+        row.locator(".MusicPanelMusicItem__operation button").first.click(
+            timeout=8_000
+        )
+    except Exception as exc:
+        raise TikTokReelsUploadError(
+            f"Не удалось добавить трек #{pick + 1}: {exc}"
+        ) from exc
+    deadline = time.monotonic() + 15.0
+    appeared = False
+    while time.monotonic() < deadline:
+        try:
+            if int(tracks.count()) > before:
+                appeared = True
+                break
+        except Exception:
+            pass
+        page.wait_for_timeout(200)
+    if not appeared:
+        raise TikTokReelsUploadError(
+            "Трек не появился на звуковой дорожке."
+        )
+    save = page.locator(
+        ".clip-forge-editor-header-right button.Button__root--type-primary"
+    ).first
+    try:
+        save.click(timeout=8_000)
+    except Exception as exc:
+        raise TikTokReelsUploadError(
+            f"Не удалось сохранить музыку: {exc}"
+        ) from exc
+    deadline = time.monotonic() + 20.0
+    while time.monotonic() < deadline:
+        try:
+            editor = page.locator(".clip-forge-editor-container")
+            editor_open = int(editor.count()) > 0 and editor.first.is_visible()
+        except Exception:
+            editor_open = False
+        try:
+            back = sounds.is_visible()
+        except Exception:
+            back = False
+        if back and not editor_open:
+            _log("TikToks upload: музыка сохранена, снова страница загрузки.")
+            return
+        page.wait_for_timeout(200)
+    raise TikTokReelsUploadError(
+        "После сохранения музыки не вернулись на страницу загрузки."
+    )
+
+
 def _click_studio_post(page, *, scheduled: bool = False) -> None:
     name_re = _SCHEDULE_BTN_RE if scheduled else _POST_BTN_RE
     action = "«Запланировать»" if scheduled else "«Опубликовать»"
@@ -3976,6 +4120,7 @@ def run_tiktok_reels_upload(
     scheduled_batch=None,
     on_each_done=None,
     warmup_minutes: int = 0,
+    recommend_music: bool = False,
 ) -> dict[str, Any]:
     """
     Главная → Upload в сайдбаре → Studio → файл → описание → Post →
@@ -4092,11 +4237,20 @@ def run_tiktok_reels_upload(
             except Exception:
                 pass
 
-        _wait_studio_file_uploaded(page)
-        _wait_copyright_checks_done(page)
-        _log("TikToks upload: заполняем описание после завершения загрузки и проверок…")
+        if recommend_music:
+            _apply_recommended_tiktok_music(page)
+        _log("TikToks upload: заполняем описание, не дожидаясь проверки…")
         if not _verify_or_refill_caption(page, caption, video_stem=video_stem) or not _caption_remains_correct(
             page, caption, video_stem=video_stem
+        ):
+            raise TikTokReelsUploadError(
+                "Не удалось проверить описание перед публикацией TikTok."
+            )
+        _wait_studio_file_uploaded(page)
+        _wait_copyright_checks_done(page)
+        if caption and (
+            not _verify_or_refill_caption(page, caption, video_stem=video_stem)
+            or not _caption_remains_correct(page, caption, video_stem=video_stem)
         ):
             raise TikTokReelsUploadError(
                 "Не удалось проверить описание перед публикацией TikTok."

@@ -1013,6 +1013,7 @@ def upload_tiktok_reel_in_profile(
     scheduled_batch=None,
     on_each_done=None,
     warmup_minutes: int = 0,
+    recommend_music: bool = False,
 ) -> dict:
     """Dolphin → TikTok → «Новая публикация» → файл → Share (Reels)."""
     from zaliver.tiktok_upload.reels_upload import run_tiktok_reels_upload
@@ -1071,6 +1072,7 @@ def upload_tiktok_reel_in_profile(
                         schedule_publish_at=schedule_publish_at,
                         scheduled_batch=scheduled_batch,
                         warmup_minutes=warmup_minutes,
+                        recommend_music=recommend_music,
                     )
                 finally:
                     if own_page:
@@ -1166,6 +1168,7 @@ def upload_tiktok_reel_in_profile(
                 schedule_publish_at=schedule_publish_at,
                 scheduled_batch=scheduled_batch,
                         warmup_minutes=warmup_minutes,
+                        recommend_music=recommend_music,
                 on_each_done=on_each_done,
             )
             _log(
@@ -1310,6 +1313,7 @@ def upload_tiktok_reel_in_local_antidetect_profile(
     scheduled_batch=None,
     on_each_done=None,
     warmup_minutes: int = 0,
+    recommend_music: bool = False,
 ) -> dict:
     """Локальный антидетект → TikTok → «Новая публикация» → файл → Share (Reels)."""
     from zaliver.tiktok_upload.reels_upload import run_tiktok_reels_upload
@@ -1395,6 +1399,7 @@ def upload_tiktok_reel_in_local_antidetect_profile(
                         schedule_publish_at=schedule_publish_at,
                         scheduled_batch=scheduled_batch,
                         warmup_minutes=warmup_minutes,
+                        recommend_music=recommend_music,
                     )
                 finally:
                     if own_page:
@@ -1590,6 +1595,7 @@ def upload_tiktok_reel_in_local_antidetect_profile(
                 schedule_publish_at=schedule_publish_at,
                 scheduled_batch=scheduled_batch,
                         warmup_minutes=warmup_minutes,
+                        recommend_music=recommend_music,
                 on_each_done=on_each_done,
             )
             _log(

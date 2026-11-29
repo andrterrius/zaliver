@@ -2777,6 +2777,17 @@ class MainWindow(QWidget):
         gb_ig.setVisible(self._instagram_settings_section_visible())
         self._sync_instagram_crop_setting_visibility()
 
+        gb_tiktok_warmup = QGroupBox("Прогрев TikTok перед заливом")
+        tiktok_warmup_layout = _compact_settings_grid(gb_tiktok_warmup)
+        self._tiktok_upload_warmup_minutes = QSpinBox()
+        self._tiktok_upload_warmup_minutes.setRange(1, 180)
+        self._tiktok_upload_warmup_minutes.setSuffix(" мин")
+        self._tiktok_upload_warmup_minutes.setValue(self._settings.value("tiktok/upload_warmup_minutes", 10, type=int))
+        self._tiktok_upload_warmup_minutes.valueChanged.connect(lambda value: self._settings.setValue("tiktok/upload_warmup_minutes", value))
+        tiktok_warmup_layout.addWidget(QLabel("Длительность:"), 0, 0)
+        tiktok_warmup_layout.addWidget(self._tiktok_upload_warmup_minutes, 0, 1)
+        gb_tiktok_warmup.setVisible(self._platform in (PLATFORM_TIKTOK, PLATFORM_YT_INST_TT))
+
         gb_ai = QGroupBox("ИИ")
         gai = _compact_settings_grid(gb_ai)
         ai_hint = QLabel(
@@ -3008,6 +3019,7 @@ class MainWindow(QWidget):
         settings_l.addWidget(self._antydetect_save_row)
         settings_l.addWidget(gb_yt)
         settings_l.addWidget(gb_ig)
+        settings_l.addWidget(gb_tiktok_warmup)
         settings_l.addWidget(gb_ai)
         settings_l.addStretch()
         settings_scroll.setWidget(settings_inner)
@@ -4558,6 +4570,10 @@ class MainWindow(QWidget):
 
         keep_studio_title_cb.toggled.connect(_sync_keep_studio_title_ui)
 
+        tiktok_upload_warmup_cb = QCheckBox("Прогрев TikTok перед заливом")
+        tiktok_upload_warmup_cb.setToolTip("Перед каждым видео смотреть рекомендации TikTok. Длительность задаётся в настройках.")
+        tiktok_upload_warmup_cb.setVisible(self._platform in (PLATFORM_TIKTOK, PLATFORM_YT_INST_TT))
+
         schedule_publish_cb = QCheckBox("Опубликовать в отложку")
         schedule_publish_cb.setChecked(False)
         schedule_publish_cb.setToolTip(
@@ -5138,10 +5154,11 @@ class MainWindow(QWidget):
         profiles_col_l.addLayout(dlg_sel_row)
         profiles_col_l.addWidget(lw, 1)
 
-        grid.addWidget(QLabel("Профили:"), 8, 0, Qt.AlignmentFlag.AlignTop)
-        grid.addWidget(profiles_col, 8, 1)
+        grid.addWidget(tiktok_upload_warmup_cb, 8, 1)
+        grid.addWidget(QLabel("Профили:"), 9, 0, Qt.AlignmentFlag.AlignTop)
+        grid.addWidget(profiles_col, 9, 1)
         dialog_layout.addWidget(btns)
-        grid.setRowStretch(8, 1)
+        grid.setRowStretch(9, 1)
 
         title_edit.setFocus()
         if dlg.exec() != QDialog.DialogCode.Accepted:
@@ -5226,9 +5243,14 @@ class MainWindow(QWidget):
             if not is_ig_upload:
                 show_youtube_title_warnings(self, [title])
             self._upload_store.remember_upload_title(title, platform=self._platform)
-        description = (
-            "" if is_ig_upload else (desc_edit.toPlainText() or "").strip()
-        )
+        if self._platform == PLATFORM_TIKTOK:
+            # На экране TikTok подпись вводится в поле названия.
+            # Скрытое описание Studio пустое и не должно затирать её.
+            description = title
+        else:
+            description = (
+                "" if is_ig_upload else (desc_edit.toPlainText() or "").strip()
+            )
         publish_before_checks = (
             True if is_ig_upload else publish_before_checks_cb.isChecked()
         )
@@ -5252,6 +5274,7 @@ class MainWindow(QWidget):
                 "upload_as_ready": upload_as_ready,
                 "schedule_publish": schedule_publish,
                 "schedule_times_iso": schedule_times_iso,
+                "tiktok_upload_warmup": tiktok_upload_warmup_cb.isChecked(),
                 "schedule_warmup_shorts": schedule_warmup_shorts,
                 "schedule_warmup_shorts_recommendations": schedule_warmup_shorts_recommendations,
                 "schedule_warmup_search_query": schedule_warmup_search_query,
@@ -5276,6 +5299,7 @@ class MainWindow(QWidget):
             "upload_as_ready": upload_as_ready,
             "schedule_publish": schedule_publish,
             "schedule_times_iso": schedule_times_iso,
+                "tiktok_upload_warmup": tiktok_upload_warmup_cb.isChecked(),
             "schedule_warmup_shorts": schedule_warmup_shorts,
             "schedule_warmup_shorts_recommendations": schedule_warmup_shorts_recommendations,
             "schedule_warmup_search_query": schedule_warmup_search_query,
@@ -13335,6 +13359,7 @@ class MainWindow(QWidget):
         keep_studio_title = upload_req.keep_studio_title
         schedule_times = list(upload_req.schedule_times)
         schedule_batch_size = len(schedule_times)
+        tiktok_warmup_minutes = max(1, self._settings.value("tiktok/upload_warmup_minutes", 10, type=int)) if pending.get("tiktok_upload_warmup") else 0
         schedule_warmup_shorts = upload_req.schedule_warmup_shorts
         schedule_warmup_shorts_recommendations = (
             upload_req.schedule_warmup_shorts_recommendations
@@ -14114,6 +14139,7 @@ class MainWindow(QWidget):
                     on_instagram_error=_on_yt_inst_ig_error,
                     crop_aspect=ig_crop_aspect,
                     include_tiktok=bool(user_wants_tiktok),
+                    tiktok_warmup_minutes=tiktok_warmup_minutes,
                     tt_session_login=tt_login,
                     tt_session_password=tt_pwd,
                     tt_session_twofa=tt_2fa,
@@ -14314,6 +14340,7 @@ class MainWindow(QWidget):
                     crop_aspect=ig_crop_aspect,
                 )
                 if self._platform == PLATFORM_TIKTOK:
+                    ig_kw["warmup_minutes"] = tiktok_warmup_minutes
                     ig_kw["schedule_publish_at"] = task.schedule_publish_at
                     expanded_batch = None
                     if task.scheduled_batch:

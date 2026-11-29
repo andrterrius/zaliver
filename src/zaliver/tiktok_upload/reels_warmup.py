@@ -898,6 +898,31 @@ def _watch_reels_from_current_player(
     return watched
 
 
+def warmup_recommendations_for_duration(page, seconds: float) -> None:
+    """Просматривать рекомендации заданное время перед загрузкой."""
+    duration = max(0.0, float(seconds))
+    if duration <= 0:
+        return
+    _ensure_reels_feed(page)
+    deadline = time.monotonic() + duration
+    watched = 0
+    while time.monotonic() < deadline:
+        previous = _current_video_src(page)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        _watch_current_reel(
+            page, watch_min_s=min(4.0, remaining),
+            watch_max_s=min(12.0, remaining), watch_full=False,
+        )
+        watched += 1
+        if time.monotonic() >= deadline:
+            break
+        if not _advance_to_next_reel(page, prev_src=previous):
+            raise RuntimeError("Прогрев TikTok остановился: не удалось переключить рекомендацию.")
+    _log(f"TikTok: прогрев перед заливом завершён, просмотрено роликов: {watched}.")
+
+
 def browse_tiktok_reels_from_search(
     page,
     query: str,

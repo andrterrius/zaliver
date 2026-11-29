@@ -1012,6 +1012,7 @@ def upload_tiktok_reel_in_profile(
     schedule_publish_at=None,
     scheduled_batch=None,
     on_each_done=None,
+    warmup_minutes: int = 0,
 ) -> dict:
     """Dolphin → TikTok → «Новая публикация» → файл → Share (Reels)."""
     from zaliver.tiktok_upload.reels_upload import run_tiktok_reels_upload
@@ -1069,6 +1070,7 @@ def upload_tiktok_reel_in_profile(
                         crop_aspect=crop,
                         schedule_publish_at=schedule_publish_at,
                         scheduled_batch=scheduled_batch,
+                        warmup_minutes=warmup_minutes,
                     )
                 finally:
                     if own_page:
@@ -1163,6 +1165,7 @@ def upload_tiktok_reel_in_profile(
                 crop_aspect=crop,
                 schedule_publish_at=schedule_publish_at,
                 scheduled_batch=scheduled_batch,
+                        warmup_minutes=warmup_minutes,
                 on_each_done=on_each_done,
             )
             _log(
@@ -1306,6 +1309,7 @@ def upload_tiktok_reel_in_local_antidetect_profile(
     schedule_publish_at=None,
     scheduled_batch=None,
     on_each_done=None,
+    warmup_minutes: int = 0,
 ) -> dict:
     """Локальный антидетект → TikTok → «Новая публикация» → файл → Share (Reels)."""
     from zaliver.tiktok_upload.reels_upload import run_tiktok_reels_upload
@@ -1390,6 +1394,7 @@ def upload_tiktok_reel_in_local_antidetect_profile(
                         crop_aspect=crop,
                         schedule_publish_at=schedule_publish_at,
                         scheduled_batch=scheduled_batch,
+                        warmup_minutes=warmup_minutes,
                     )
                 finally:
                     if own_page:
@@ -1584,6 +1589,7 @@ def upload_tiktok_reel_in_local_antidetect_profile(
                 crop_aspect=crop,
                 schedule_publish_at=schedule_publish_at,
                 scheduled_batch=scheduled_batch,
+                        warmup_minutes=warmup_minutes,
                 on_each_done=on_each_done,
             )
             _log(

@@ -58,6 +58,44 @@ def test_empty_description_clears_studio_caption():
         clear.assert_called_once_with(page, area)
 
 
+def test_caption_mentions_are_taken_from_zaliver_text():
+    names = reels_upload._caption_mention_usernames
+    assert names("привет @test и @user.name!") == ["test", "user.name"]
+    assert names("почта a@mail.com") == []
+    assert names("@test.") == ["test"]
+    assert not reels_upload._caption_has_mentions("без упоминания")
+
+
+def test_caption_with_mentions_stops_after_each_username():
+    page = MagicMock()
+    area = MagicMock()
+    item = page.locator.return_value.first
+    item.count.return_value = 1
+    item.is_visible.return_value = True
+    page.evaluate.return_value = False
+    assert reels_upload._type_caption_with_mentions(page, area, "hi @test and @other!")
+    page.locator.assert_any_call(".mention-list-popover .mention-suggestion-item")
+    assert item.click.call_count == 2
+    assert [call.args for call in page.keyboard.insert_text.call_args_list] == [
+        ("hi ",),
+        (" and ",),
+        ("!",),
+    ]
+    assert [call.args for call in page.keyboard.type.call_args_list] == [
+        ("@test",),
+        ("@other",),
+    ]
+    assert all(
+        call.kwargs.get("delay") == reels_upload._MENTION_KEY_DELAY_MS
+        for call in page.keyboard.type.call_args_list
+    )
+
+
+def test_caption_mention_check_accepts_selected_user():
+    assert reels_upload._caption_mention_text_ok("hi @aaa there", "hi @zzz there")
+    assert not reels_upload._caption_mention_text_ok("hi @aaa there", "there only")
+
+
 def test_empty_caption_verification_detects_restored_filename():
     page = MagicMock()
     area = MagicMock()

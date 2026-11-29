@@ -3,6 +3,24 @@ import pytest
 from zaliver.tiktok_upload import reels_warmup as warmup
 
 
+def test_upload_warmup_watches_recommendations_until_deadline(monkeypatch):
+    now = [0.0]
+    watched = []
+    advanced = []
+    monkeypatch.setattr(warmup.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(warmup, "_ensure_reels_feed", lambda page: None)
+    monkeypatch.setattr(warmup, "_current_video_src", lambda page: "video")
+    def watch(page, **kwargs):
+        watched.append(kwargs)
+        now[0] += 5.0
+    monkeypatch.setattr(warmup, "_watch_current_reel", watch)
+    monkeypatch.setattr(warmup, "_advance_to_next_reel", lambda page, **kwargs: advanced.append(1) or True)
+    warmup.warmup_recommendations_for_duration(object(), 12)
+    assert len(watched) == 3
+    assert len(advanced) == 2
+    assert all(not item["watch_full"] for item in watched)
+
+
 def test_advance_uses_next_button_and_requires_change():
     page = MagicMock()
     page.locator.return_value.first.is_disabled.return_value = False

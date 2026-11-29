@@ -121,22 +121,6 @@ _GOT_IT_BTN_RE = re.compile(
     r"got\s*it|понятно|хорошо|ясно",
     re.I,
 )
-_UNSAVED_DRAFT_TEXT_RE = re.compile(
-    r"не сохранилось|wasn['’]?t saved|was not saved|didn['’]?t save",
-    re.I,
-)
-_LOCAL_DRAFT_RESET_RE = re.compile(
-    r"^\s*(сброс|discard|reset)\s*$",
-    re.I,
-)
-_DELETE_POST_TITLE_RE = re.compile(
-    r"удалить эту публикацию|delete this post",
-    re.I,
-)
-_DELETE_POST_BTN_RE = re.compile(
-    r"^\s*(удалить|delete)\s*$",
-    re.I,
-)
 _CONTENT_LIMIT_TITLE_RE = re.compile(
     r"на контент могут быть наложены ограничения|"
     r"content may be restricted|"
@@ -573,7 +557,7 @@ def _dismiss_discard_create_dialog(page, *, prefer_keep: bool = False) -> None:
     )
     if prefer_keep:
         try:
-            keep = page.get_by_role("button", name=keep_re)
+            keep = page.locator('[role="dialog"]').get_by_role("button", name=keep_re)
             if keep.count() and keep.first.is_visible(timeout=400):
                 _dom_click(keep.first)
                 page.wait_for_timeout(300)
@@ -584,7 +568,7 @@ def _dismiss_discard_create_dialog(page, *, prefer_keep: bool = False) -> None:
         except Exception:
             pass
     try:
-        btn = page.get_by_role("button", name=discard_re)
+        btn = page.locator('[role="dialog"]').get_by_role("button", name=discard_re)
         if btn.count() and btn.first.is_visible(timeout=400):
             _dom_click(btn.first)
             page.wait_for_timeout(400)
@@ -1950,6 +1934,140 @@ def _paste_caption_text(page, area, text: str) -> None:
     page.keyboard.insert_text(text)
 
 
+# @username из текста Zaliver. Точка в конце не входит: это граница предложения.
+_TIKTOK_MENTION_RE = re.compile(
+    r"(?<![\w.])@([A-Za-z0-9_](?:[A-Za-z0-9_.]{0,22}[A-Za-z0-9_])?)"
+)
+_MENTION_KEY_DELAY_MS = 50
+_MENTION_POPUP_TIMEOUT_S = 8.0
+
+_MENTION_POPUP_OPEN_JS = """() => {
+    const pop = document.querySelector('.mention-list-popover');
+    if (!pop) return false;
+    const rect = pop.getBoundingClientRect();
+    const style = getComputedStyle(pop);
+    if (style.display === 'none' || style.visibility === 'hidden') return false;
+    return rect.width > 20 && rect.height > 10;
+}"""
+
+
+def _caption_has_mentions(text: str) -> bool:
+    return _TIKTOK_MENTION_RE.search(text or "") is not None
+
+
+def _caption_mention_usernames(text: str) -> list[str]:
+    return [match.group(1) for match in _TIKTOK_MENTION_RE.finditer(text or "")]
+
+
+def _caption_mention_text_ok(wanted: str, got: str, *, video_stem: str = "") -> bool:
+    """После выбора упоминания ник в поле может стать ником первого пользователя."""
+    have = _caption_compare_norm(got)
+    want = _caption_compare_norm(wanted)
+    if not have:
+        return False
+    stem = _caption_compare_norm(video_stem)
+    if stem and have == stem and want != stem:
+        return False
+    if _OUTPUT_STEM_RE.fullmatch(have) and have != want:
+        return False
+    pos = 0
+    last = 0
+    saw_plain = False
+    for match in _TIKTOK_MENTION_RE.finditer(want):
+        plain = want[last:match.start()]
+        last = match.end()
+        if not plain:
+            continue
+        saw_plain = True
+        found = have.find(plain, pos)
+        if found < 0:
+            return False
+        pos = found + len(plain)
+    tail = want[last:]
+    if tail:
+        saw_plain = True
+        if have.find(tail, pos) < 0:
+            return False
+    return True if saw_plain or have else False
+
+
+def _move_caption_caret_to_end(area) -> None:
+    area.evaluate(
+        """(el) => {
+            el.focus();
+            const sel = window.getSelection();
+            if (!sel) return;
+            const range = document.createRange();
+            range.selectNodeContents(el);
+            range.collapse(false);
+            sel.removeAllRanges();
+            sel.addRange(range);
+        }"""
+    )
+
+
+def _click_first_mention_user(page, username: str) -> bool:
+    """Дождаться окна упоминаний и нажать первую строку пользователя."""
+    _log(f"TikToks upload: упоминание @{username} — ждём окно и берём первого.")
+    item = page.locator(".mention-list-popover .mention-suggestion-item").first
+    deadline = time.monotonic() + _MENTION_POPUP_TIMEOUT_S
+    clicked = False
+    while time.monotonic() < deadline:
+        try:
+            if int(item.count()) > 0 and item.is_visible():
+                item.click(timeout=2_000)
+                clicked = True
+                break
+        except Exception as exc:
+            _log(f"TikToks upload: клик по первому упоминанию @{username}: {exc!r}")
+        try:
+            page.wait_for_timeout(150)
+        except Exception:
+            time.sleep(0.15)
+    if not clicked:
+        _log(f"TikToks upload: окно упоминаний для @{username} не дало пользователя.")
+        return False
+    close_deadline = time.monotonic() + 2.0
+    while time.monotonic() < close_deadline:
+        try:
+            if not page.evaluate(_MENTION_POPUP_OPEN_JS):
+                return True
+        except Exception:
+            return True
+        try:
+            page.wait_for_timeout(100)
+        except Exception:
+            time.sleep(0.1)
+    _log(f"TikToks upload: окно упоминаний @{username} не закрылось после выбора.")
+    return False
+
+
+def _type_caption_with_mentions(page, area, text: str) -> bool:
+    """Ввести описание, останавливаясь после каждого @username."""
+    area.click(timeout=4_000)
+    last = 0
+    for match in _TIKTOK_MENTION_RE.finditer(text):
+        plain = text[last:match.start()]
+        if plain:
+            _move_caption_caret_to_end(area)
+            page.keyboard.insert_text(plain)
+        username = match.group(1)
+        _move_caption_caret_to_end(area)
+        page.keyboard.type("@" + username, delay=_MENTION_KEY_DELAY_MS)
+        if not _click_first_mention_user(page, username):
+            return False
+        last = match.end()
+    tail = text[last:]
+    if tail:
+        _move_caption_caret_to_end(area)
+        page.keyboard.insert_text(tail)
+    _log(
+        "TikToks upload: описание с упоминаниями введено "
+        f"({len(_caption_mention_usernames(text))})."
+    )
+    return True
+
+
 def _caption_gaps_preserved(wanted: str, got: str) -> bool:
     need = blank_line_gap_count(wanted)
     if need <= 0:
@@ -2128,17 +2246,20 @@ def _fill_caption(
         def _ok(got: str) -> bool:
             return _caption_write_ok(text, got, video_stem=video_stem)
 
+        has_mentions = _caption_has_mentions(text)
+
         def _ready_empty_to_write() -> bool:
-            got = _read_caption_text(area)
-            if _ok(got):
-                return True
+            if not has_mentions:
+                got = _read_caption_text(area)
+                if _ok(got):
+                    return True
             if not _caption_is_empty_now(page, area):
                 if not _clear_caption_field(page, area):
                     return False
             return _caption_is_empty_now(page, area)
 
         got_now = _read_caption_text(area)
-        if _ok(got_now):
+        if not has_mentions and _ok(got_now):
             _log("TikToks upload: описание уже нужное — не перезаписываем.")
             return True
         if not _ready_empty_to_write():
@@ -2147,8 +2268,27 @@ def _fill_caption(
                 f"({_read_caption_text(area)!r}) — не пишем."
             )
             return False
-        if _ok(_read_caption_text(area)):
+        if not has_mentions and _ok(_read_caption_text(area)):
             return True
+        if has_mentions:
+            _log(
+                "TikToks upload: поле описания пустое — вводим текст "
+                "и выбираем упоминания."
+            )
+            if not _type_caption_with_mentions(page, area, text):
+                return False
+            deadline = time.monotonic() + 2.0
+            got = ""
+            while time.monotonic() < deadline:
+                page.wait_for_timeout(200)
+                got = _read_caption_text(area)
+                if _caption_mention_text_ok(text, got, video_stem=video_stem):
+                    return True
+            _log(
+                "TikToks upload: после выбора упоминаний описание не совпало "
+                f"(got={got!r})."
+            )
+            return False
         _log("TikToks upload: поле описания пустое — вставляем текст целиком.")
 
         def _try_paste() -> bool:
@@ -2199,7 +2339,9 @@ def _verify_or_refill_caption(
     if area is None:
         return False
     got = _read_caption_text(area)
-    if _caption_write_ok(text, got, video_stem=video_stem):
+    if not _caption_has_mentions(text) and _caption_write_ok(
+        text, got, video_stem=video_stem
+    ):
         _CAPTION_SKIP_NONEMPTY_LOG = ""
         return True
     if not _caption_is_empty_now(page, area):
@@ -2222,9 +2364,14 @@ def _caption_remains_correct(page, caption: str, *, video_stem: str = "") -> boo
     for _ in range(3):
         page.wait_for_timeout(500)
         area = _pick_caption_area(page, timeout_s=2.0)
-        if area is None or not _caption_write_ok(
-            caption, _read_caption_text(area), video_stem=video_stem
-        ):
+        got = "" if area is None else _read_caption_text(area)
+        if area is None:
+            return False
+        if _caption_has_mentions(caption):
+            ok = _caption_mention_text_ok(caption, got, video_stem=video_stem)
+        else:
+            ok = _caption_write_ok(caption, got, video_stem=video_stem)
+        if not ok:
             return False
     return True
 
@@ -3123,74 +3270,6 @@ def _wait_studio_upload_page(page, *, timeout_s: float = 90.0):
     )
 
 
-def _confirm_delete_unsaved_post(page) -> bool:
-    """«Удалить эту публикацию?» — нажать Удалить, не «Не сейчас»."""
-    try:
-        dlg = page.locator('[role="dialog"]').filter(has_text=_DELETE_POST_TITLE_RE)
-        if int(dlg.count()) <= 0:
-            return False
-        box = dlg.first
-        try:
-            if not box.is_visible(timeout=200):
-                return False
-        except Exception:
-            return False
-        btn = box.get_by_role("button", name=_DELETE_POST_BTN_RE)
-        try:
-            if int(btn.count()) <= 0:
-                btn = box.locator("button").filter(has_text=_DELETE_POST_BTN_RE)
-        except Exception:
-            btn = box.locator("button").filter(has_text=_DELETE_POST_BTN_RE)
-        if int(btn.count()) <= 0:
-            return False
-        _dom_click(btn.first)
-        _log("TikToks upload: подтвердили удаление несохранённой публикации.")
-        page.wait_for_timeout(300)
-        return True
-    except Exception:
-        return False
-
-
-def _dismiss_unsaved_local_draft(page) -> None:
-    """«Видео не сохранилось. Продолжить редактирование?» — Сброс, затем Удалить."""
-    try:
-        card = page.locator('[data-e2e="local_draft_container"]')
-        if int(card.count()) <= 0:
-            return
-        box = card.first
-        try:
-            if not box.is_visible(timeout=150):
-                return
-        except Exception:
-            return
-        try:
-            text = (box.inner_text(timeout=800) or "").strip()
-        except Exception:
-            text = ""
-        if text and not _UNSAVED_DRAFT_TEXT_RE.search(text):
-            return
-        btn = box.get_by_role("button", name=_LOCAL_DRAFT_RESET_RE)
-        try:
-            if int(btn.count()) <= 0:
-                btn = box.locator("button").filter(has_text=_LOCAL_DRAFT_RESET_RE)
-        except Exception:
-            btn = box.locator("button").filter(has_text=_LOCAL_DRAFT_RESET_RE)
-        if int(btn.count()) <= 0:
-            return
-        _dom_click(btn.first)
-        _log("TikToks upload: черновик не сохранился — нажали Сброс.")
-        deadline = time.monotonic() + 4.0
-        while time.monotonic() < deadline:
-            if _confirm_delete_unsaved_post(page):
-                return
-            try:
-                page.wait_for_timeout(200)
-            except Exception:
-                time.sleep(0.2)
-    except Exception:
-        pass
-
-
 def _dismiss_content_restriction_modal(page) -> bool:
     """«На контент могут быть наложены ограничения» — закрыть крестиком."""
     try:
@@ -3220,8 +3299,6 @@ def _dismiss_content_restriction_modal(page) -> bool:
 
 def _dismiss_studio_modals(page) -> None:
     """Turn on (проверки контента) и Got it (обучение Studio)."""
-    _confirm_delete_unsaved_post(page)
-    _dismiss_unsaved_local_draft(page)
     _dismiss_content_restriction_modal(page)
     try:
         dlg = page.locator('[role="dialog"]')
@@ -3420,6 +3497,9 @@ def _click_post_schedule_radio(page, *, schedule: bool) -> None:
     except Exception:
         clicked = False
     page.wait_for_timeout(250)
+    # TikTok may show a consent dialog before it commits the radio selection.
+    if schedule:
+        _allow_tiktok_schedule_storage(page)
     try:
         checked = radio.first.is_checked()
     except Exception:
@@ -3469,12 +3549,6 @@ def _allow_tiktok_schedule_storage(page) -> None:
     """Модалка «Разрешить сохранять видео для отложенной публикации?»."""
     deadline = time.monotonic() + 8.0
     while time.monotonic() < deadline:
-        picker = page.locator('[data-e2e="schedule_container"] .scheduled-picker')
-        try:
-            if int(picker.count()) > 0 and picker.first.is_visible(timeout=200):
-                return
-        except Exception:
-            pass
         try:
             dialogs = page.locator('[role="dialog"]')
             n = int(dialogs.count())
@@ -3497,7 +3571,13 @@ def _allow_tiktok_schedule_storage(page) -> None:
                 continue
             _log("TikToks upload: разрешили сохранение видео для отложки.")
             page.wait_for_timeout(400)
-            return
+            break
+        picker = page.locator('[data-e2e="schedule_container"] .scheduled-picker')
+        try:
+            if int(picker.count()) > 0 and picker.first.is_visible(timeout=200):
+                return
+        except Exception:
+            pass
         page.wait_for_timeout(200)
 
 
@@ -3625,8 +3705,16 @@ def _apply_tiktok_schedule(page, when: datetime) -> None:
     )
     _click_post_schedule_radio(page, schedule=True)
     _allow_tiktok_schedule_storage(page)
-    _set_tiktok_schedule_clock(page, dt)
     _set_tiktok_schedule_date(page, dt)
+    _set_tiktok_schedule_clock(page, dt)
+    date_value = _scheduled_picker_input(page, kind="date").input_value().strip()
+    time_value = _scheduled_picker_input(page, kind="time").input_value().strip()
+    wanted_time = f"{dt.hour:02d}:{_snap_tiktok_schedule_minute(dt.minute):02d}"
+    if date_value != dt.strftime("%Y-%m-%d") or time_value != wanted_time:
+        raise TikTokReelsUploadError(
+            "TikTok не сохранил выбранные дату и время отложенной публикации: "
+            f"ожидалось {dt:%Y-%m-%d} {wanted_time}, получено {date_value} {time_value}."
+        )
 
 
 def _click_studio_post(page, *, scheduled: bool = False) -> None:
@@ -3887,6 +3975,7 @@ def run_tiktok_reels_upload(
     schedule_publish_at: datetime | None = None,
     scheduled_batch=None,
     on_each_done=None,
+    warmup_minutes: int = 0,
 ) -> dict[str, Any]:
     """
     Главная → Upload в сайдбаре → Studio → файл → описание → Post →
@@ -3938,6 +4027,13 @@ def run_tiktok_reels_upload(
             )
         upload_file = _validate_video_file_path(job_path)
         caption = _build_tiktok_caption(job_title, job_desc)
+
+        if warmup_minutes > 0:
+            from zaliver.tiktok_upload.reels_warmup import warmup_recommendations_for_duration
+
+            _open_tiktok_home(page, keep_in_background=keep_in_background)
+            _log(f"TikTok: прогрев перед заливом — {warmup_minutes} мин.")
+            warmup_recommendations_for_duration(page, warmup_minutes * 60)
 
         for attempt in range(1, _CREATE_FLOW_RETRY_ATTEMPTS + 1):
             try:

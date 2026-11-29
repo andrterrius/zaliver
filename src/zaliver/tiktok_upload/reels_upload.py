@@ -2102,7 +2102,14 @@ def _type_caption_with_mentions(page, area, text: str) -> bool:
         _move_caption_caret_to_end(area)
         page.keyboard.type("@" + username, delay=_MENTION_KEY_DELAY_MS)
         if not _click_mention_user(page, username):
-            return False
+            _log(
+                f"TikToks upload: @{username} не выбран — "
+                "продолжаем ввод и опубликуем."
+            )
+            try:
+                page.keyboard.press("Escape")
+            except Exception:
+                pass
         last = match.end()
     tail = text[last:]
     if tail:
@@ -4172,6 +4179,19 @@ def run_tiktok_reels_upload(
             )
         upload_file = _validate_video_file_path(job_path)
         caption = _build_tiktok_caption(job_title, job_desc)
+        if not caption and (job_title or "").strip():
+            # В окне YouTube+TikTok подпись часто лежит в названии,
+            # а поле «Описание» остаётся пустым.
+            caption = (job_title or "").strip()
+            _log(
+                "TikToks upload: отдельное описание пустое — "
+                "в подпись берём название."
+            )
+        elif not caption:
+            _log(
+                "TikToks upload: подпись пустая — "
+                "сотрём имя файла и оставим поле пустым."
+            )
 
         if warmup_minutes > 0:
             from zaliver.tiktok_upload.reels_warmup import warmup_recommendations_for_duration
@@ -4240,20 +4260,23 @@ def run_tiktok_reels_upload(
         if recommend_music:
             _apply_recommended_tiktok_music(page)
         _log("TikToks upload: заполняем описание, не дожидаясь проверки…")
-        if not _verify_or_refill_caption(page, caption, video_stem=video_stem) or not _caption_remains_correct(
+        caption_ok = _verify_or_refill_caption(
             page, caption, video_stem=video_stem
-        ):
-            raise TikTokReelsUploadError(
-                "Не удалось проверить описание перед публикацией TikTok."
+        ) and _caption_remains_correct(page, caption, video_stem=video_stem)
+        if not caption_ok:
+            _log(
+                "TikToks upload: описание или @ не дождались — "
+                "публикуем после ожидания."
             )
         _wait_studio_file_uploaded(page)
         _wait_copyright_checks_done(page)
-        if caption and (
+        if caption and caption_ok and (
             not _verify_or_refill_caption(page, caption, video_stem=video_stem)
             or not _caption_remains_correct(page, caption, video_stem=video_stem)
         ):
-            raise TikTokReelsUploadError(
-                "Не удалось проверить описание перед публикацией TikTok."
+            _log(
+                "TikToks upload: описание после проверки не подтвердилось — "
+                "публикуем как есть."
             )
         _click_studio_post(page, scheduled=job_at is not None)
         candidates = _collect_recent_tiktok_posts(

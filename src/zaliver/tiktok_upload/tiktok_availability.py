@@ -38,6 +38,15 @@ def _log(message: str) -> None:
     emit_tiktok_log(message, tag="[tiktok]")
 
 
+# verify может сменить закрытую вкладку на новую; вызывающий код забирает её отсюда.
+_LIVE_PAGES: dict[int, object] = {}
+
+
+def adopt_tiktok_page(page):
+    """Страница, на которой verify закончил работу (та же или новая вкладка)."""
+    return _LIVE_PAGES.get(id(page), page)
+
+
 def _page_url(page) -> str:
     try:
         return (page.url or "").strip()
@@ -121,13 +130,13 @@ def _tiktok_home_ui_ready(page) -> bool:
         return False
 
 
-def _reopen_tiktok_home(page, *, reason: str) -> None:
+def _reopen_tiktok_home(page, *, reason: str):
     _log(f"TikTok: {reason} — открываем главную ещё раз…")
     try:
         page.wait_for_timeout(1500)
     except Exception:
         time.sleep(1.5)
-    _navigate_page_to(page, TIKTOK_URL)
+    return _navigate_page_to(page, TIKTOK_URL) or page
 
 
 def _wait_tiktok_network_ready(page, *, max_seconds: float = 45.0) -> None:
@@ -238,6 +247,16 @@ def verify_tiktok_home_available(
     При экране сохранённого профиля / форме логина — re-login (не регистрация).
     Возвращает username (может быть пустым, если ник не удалось извлечь).
     """
+    origin_id = id(page)
+    _LIVE_PAGES[origin_id] = page
+
+    def _use(new):
+        nonlocal page
+        if new is not None:
+            page = new
+        _LIVE_PAGES[origin_id] = page
+        return page
+
     url0 = _page_url(page)
     _wait_tiktok_network_ready(page)
     url0 = _page_url(page)
@@ -251,7 +270,7 @@ def verify_tiktok_home_available(
             f"TikTok: URL главной есть ({url0!r}), "
             "но интерфейс не открылся — переходим ещё раз."
         )
-        _reopen_tiktok_home(page, reason="первичная вкладка не отрисовалась")
+        _use(_reopen_tiktok_home(page, reason="первичная вкладка не отрисовалась"))
         already_on_home = _tiktok_home_ui_ready(page)
     elif _is_tiktok_url(url0):
         # После залива с keep_browser_open часто /video/... — сайдбар Log in
@@ -260,7 +279,7 @@ def verify_tiktok_home_available(
             f"TikTok: на сайте, но не главная (URL={url0!r}) — "
             "переходим на главную…"
         )
-        _navigate_page_to(page, TIKTOK_URL)
+        _use(_navigate_page_to(page, TIKTOK_URL))
     else:
         if low0 in ("about:blank", "about:srcdoc", ""):
             _log(
@@ -277,7 +296,7 @@ def verify_tiktok_home_available(
                 f"TikTok: на сайте, но не главная (URL={url0!r}) — "
                 "переходим на главную…"
             )
-            _navigate_page_to(page, TIKTOK_URL)
+            _use(_navigate_page_to(page, TIKTOK_URL))
         else:
             # Обычный page.goto(domcontentloaded) на about:blank в CDP часто
             # зависает на десятки секунд — используем тот же обход, что и регистрация.
@@ -285,14 +304,14 @@ def verify_tiktok_home_available(
                 f"TikTok: открываем главную через надёжную навигацию "
                 f"(текущий URL={url0!r})"
             )
-            _navigate_page_to(page, TIKTOK_URL)
+            _use(_navigate_page_to(page, TIKTOK_URL))
             already_on_home = False
 
     # Холодный старт (splash / about:blank): через 1.5 с ещё раз открываем главную.
     # Если лента уже открыта — не перезагружаем: параллельный TikTok+Instagram
     # иначе оба зависают на page.goto(wait_until=commit) по 90 с.
     if not already_on_home:
-        _reopen_tiktok_home(page, reason="ждём 1.5 с и переоткрываем главную")
+        _use(_reopen_tiktok_home(page, reason="ждём 1.5 с и переоткрываем главную"))
 
     _raise_if_accounts_suspended(page)
     accept_tiktok_cookie_consent_if_present(page, appear_seconds=2.0)
@@ -366,9 +385,11 @@ def verify_tiktok_home_available(
                 ):
                     home_reopens_left -= 1
                     nav_stuck_since = time.monotonic()
-                    _reopen_tiktok_home(
-                        page,
-                        reason="сайдбар так и не появился на первичной вкладке",
+                    _use(
+                        _reopen_tiktok_home(
+                            page,
+                            reason="сайдбар так и не появился на первичной вкладке",
+                        )
                     )
                 page.wait_for_timeout(500)
                 continue

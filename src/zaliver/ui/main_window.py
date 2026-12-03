@@ -8006,9 +8006,19 @@ class MainWindow(QWidget):
             )
             has_ig_avatar = any(bool(a.get("avatar_png")) for a in assignments)
             has_ig_username = any(
-                bool(str(a.get("channel_name") or "").strip())
-                and not bool(a.get("skip_name_change"))
+                (
+                    bool(str(a.get("channel_name") or "").strip())
+                    and not bool(a.get("skip_name_change"))
+                )
+                or (
+                    self._platform == PLATFORM_TIKTOK
+                    and bool(str(a.get("display_name") or "").strip())
+                    and not bool(a.get("skip_nickname_change"))
+                )
                 for a in assignments
+            )
+            form_has_names = bool(tab.channel_names_for_remember()) or bool(
+                tab.display_names_for_remember()
             )
             if (
                 not has_ig_bio
@@ -8016,12 +8026,20 @@ class MainWindow(QWidget):
                 and not has_ig_username
                 and not change_language
             ):
-                QMessageBox.warning(
-                    self,
-                    title,
-                    "Для Instagram укажите юзернейм, фото, bio и/или отметьте "
-                    "«Поменять язык».",
-                )
+                if form_has_names:
+                    blocked = tab.name_fields_blocked_message()
+                    warn = blocked or (
+                        "Юзернейм и имя заполнены, но к выбранным профилям "
+                        "их применить нельзя."
+                    )
+                elif self._platform == PLATFORM_TIKTOK:
+                    warn = "Для TikTok укажите юзернейм, имя, фото или bio."
+                else:
+                    warn = (
+                        "Для Instagram укажите юзернейм, фото, bio и/или отметьте "
+                        "«Поменять язык»."
+                    )
+                QMessageBox.warning(self, title, warn)
                 return
             has_video_title_fill = False
             has_text_fill = has_ig_bio
@@ -8097,7 +8115,13 @@ class MainWindow(QWidget):
         self._profiles_channel_setup_running = True
         self._sync_profiles_tab_action_buttons()
         self._channel_edit_tab.set_running(True)
-        setup_label = "Instagram" if is_ig else "Studio"
+        setup_label = (
+            "TikTok"
+            if self._platform == PLATFORM_TIKTOK
+            else "Instagram"
+            if is_ig
+            else "Studio"
+        )
         status_line = (
             f"Редактирование профиля ({setup_label}): 0 / {len(work_profile_ids)}…"
         )
@@ -8254,12 +8278,63 @@ class MainWindow(QWidget):
                     skip_name_change = (
                         bool(item.get("skip_name_change")) if item else False
                     )
-                    ig_username = (
-                        None if skip_name_change else (channel_name or None)
+                    skip_nickname_change = (
+                        bool(item.get("skip_nickname_change")) if item else False
                     )
+                    ig_username = None if skip_name_change else (channel_name or None)
+                    display_name = None
+                    if self._platform == PLATFORM_TIKTOK and item and not skip_nickname_change:
+                        display_name = (
+                            _expand_channel_field(
+                                str(item.get("display_name") or ""), pid
+                            )
+                            or None
+                        )
                     ig_login, ig_password, ig_twofa = (
                         self._instagram_session_credentials(pid)
                     )
+                    if self._platform == PLATFORM_TIKTOK:
+                        from zaliver.antydetect.tiktok_open import (
+                            setup_tiktok_profile_in_local_antidetect_profile,
+                            setup_tiktok_profile_in_profile,
+                        )
+
+                        if _is_own_antidetect_kind(kind_s):
+                            u = (base_url or "").strip()
+                            if not u:
+                                raise LocalAntidetectError(
+                                    f"Укажите базовый URL {_own_antidetect_api_label(kind_s)} "
+                                    "API в настройках."
+                                )
+                            setup_tiktok_profile_in_local_antidetect_profile(
+                                pid,
+                                description=profile_description or None,
+                                avatar_path=avatar_path,
+                                username=ig_username,
+                                display_name=display_name,
+                                change_language=change_language,
+                                base_url=u,
+                                headless=headless,
+                                remote_cdp=remote_cdp,
+                                session_login=ig_login,
+                                session_password=ig_password,
+                                session_twofa=ig_twofa,
+                            )
+                        else:
+                            setup_tiktok_profile_in_profile(
+                                pid,
+                                description=profile_description or None,
+                                avatar_path=avatar_path,
+                                username=ig_username,
+                                display_name=display_name,
+                                change_language=change_language,
+                                local_token=token or None,
+                                headless=headless,
+                                session_login=ig_login,
+                                session_password=ig_password,
+                                session_twofa=ig_twofa,
+                            )
+                        return
                     if _is_own_antidetect_kind(kind_s):
                         u = (base_url or "").strip()
                         if not u:
@@ -10738,8 +10813,14 @@ class MainWindow(QWidget):
         self, current: int, total: int, profile_id: str
     ) -> None:
         pid = (profile_id or "").strip()
+        if self._platform == PLATFORM_TIKTOK:
+            setup_label = "TikTok"
+        elif self._platform == PLATFORM_INSTAGRAM:
+            setup_label = "Instagram"
+        else:
+            setup_label = "Studio"
         status_line = (
-            f"Настройка канала в Studio: {current} / {total}"
+            f"Редактирование профиля ({setup_label}): {current} / {total}"
             + (f" — профиль {pid}" if pid else "…")
         )
         self._profiles_status.setText(status_line)

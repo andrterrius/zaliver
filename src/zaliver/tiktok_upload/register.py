@@ -3601,13 +3601,55 @@ def _navigate_page_via_cdp_background(page, url: str, *, label: str) -> bool:
     return False
 
 
+def _page_target_closed(exc: BaseException) -> bool:
+    name = type(exc).__name__
+    text = str(exc)
+    return (
+        "TargetClosed" in name
+        or "Target page, context or browser has been closed" in text
+        or "has been closed" in text
+    )
+
+
+def _reacquire_open_page(page):
+    """Вкладка умерла во время goto — берём другую живую или открываем новую."""
+    contexts = []
+    try:
+        ctx = page.context
+        if ctx is not None:
+            contexts.append(ctx)
+            browser = ctx.browser
+            if browser is not None:
+                for extra in browser.contexts:
+                    if extra not in contexts:
+                        contexts.append(extra)
+    except Exception:
+        pass
+    for ctx in contexts:
+        try:
+            pages = list(ctx.pages)
+        except Exception:
+            pages = []
+        for candidate in pages:
+            try:
+                if candidate is not page and not candidate.is_closed():
+                    return candidate
+            except Exception:
+                continue
+        try:
+            return ctx.new_page()
+        except Exception:
+            continue
+    return None
+
+
 def _navigate_page_to(
     page, url: str, *, label: str = "TikTok", keep_in_background: bool = False
-) -> None:
+):
     """Надёжный goto для CDP/антидетекта (часто new_page зависает на about:blank)."""
     if keep_in_background:
         if _navigate_page_via_cdp_background(page, url, label=label):
-            return
+            return page
         _log(
             f"{label}: фоновый CDP navigate не сработал — "
             "fallback без bring_to_front."
@@ -3629,6 +3671,7 @@ def _navigate_page_to(
             lambda: page.evaluate("(u) => { window.location.href = u; }", url),
         ),
     )
+    recovered = False
     for name, action in strategies:
         try:
             # Yt+Inst: не перехватывать фокус у Studio — иначе при /reels/
@@ -3663,7 +3706,7 @@ def _navigate_page_to(
                     accept_tiktok_cookie_consent_if_present(
                         page, appear_seconds=8.0, max_seconds=30.0
                     )
-                return
+                return page
             if cur and cur.lower() not in ("about:blank", "about:srcdoc"):
                 # Уже не blank (редирект/логин и т.п.) — считаем успехом.
                 _log(f"{label}: загрузилось URL={cur!r}")
@@ -3671,12 +3714,22 @@ def _navigate_page_to(
                     accept_tiktok_cookie_consent_if_present(
                         page, appear_seconds=8.0, max_seconds=30.0
                     )
-                return
+                return page
             _log(f"{label}: после {name} всё ещё {cur!r}")
         except Exception as e:
             last_err = e
             err_s = str(e)
             _log(f"{label}: {name} не удалось: {e!r}")
+            if _page_target_closed(e) and not recovered:
+                fresh = _reacquire_open_page(page)
+                if fresh is not None:
+                    recovered = True
+                    page = fresh
+                    _log(
+                        f"{label}: вкладка закрылась — "
+                        "продолжаем на другой открытой вкладке."
+                    )
+                    continue
             if "ERR_PROXY" in err_s or "PROXY_CONNECTION" in err_s:
                 try:
                     page.wait_for_timeout(2500)

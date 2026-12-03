@@ -11,6 +11,7 @@ from patchright.sync_api import sync_playwright
 from zaliver.antydetect.api import DolphinAntyError, DolphinAntyLocalAPI
 from zaliver.antydetect.antic_open import (
     _cache_dolphin_keep_open_cdp,
+    _close_playwright_browser,
     _get_dolphin_keep_open_cdp,
     _log,
     _playwright_page_from_cdp,
@@ -2385,6 +2386,7 @@ def setup_tiktok_profile_in_profile(
     description: str | None = None,
     avatar_path: str | Path | None = None,
     username: str | None = None,
+    display_name: str | None = None,
     change_language: bool = False,
     local_token: str | None = None,
     headless: bool = True,
@@ -2398,10 +2400,11 @@ def setup_tiktok_profile_in_profile(
     bio = (description or "").strip()
     has_avatar = bool(avatar_path)
     uname = (username or "").strip().lstrip("@")
+    shown_name = (display_name or "").strip()
     do_lang = bool(change_language)
-    if not bio and not has_avatar and not uname and not do_lang:
+    if not bio and not has_avatar and not uname and not shown_name and not do_lang:
         raise DolphinAntyError(
-            "Не заданы смена языка, bio, аватарка или юзернейм для TikTok."
+            "Не заданы смена языка, bio, аватарка, юзернейм или имя для TikTok."
         )
     parts: list[str] = []
     if do_lang:
@@ -2412,6 +2415,8 @@ def setup_tiktok_profile_in_profile(
         parts.append("фото профиля")
     if uname:
         parts.append("юзернейм")
+    if shown_name:
+        parts.append("имя")
     _log(
         "Dolphin: редактирование TikTok-профиля ("
         + ", ".join(parts)
@@ -2439,6 +2444,7 @@ def setup_tiktok_profile_in_profile(
                     description=bio or None,
                     avatar_path=avatar_path,
                     username=uname or None,
+                    display_name=shown_name or None,
                     change_language=do_lang,
                     session_login=session_login,
                     session_password=session_password,
@@ -2465,6 +2471,7 @@ def setup_tiktok_profile_in_local_antidetect_profile(
     description: str | None = None,
     avatar_path: str | Path | None = None,
     username: str | None = None,
+    display_name: str | None = None,
     change_language: bool = False,
     base_url: str,
     headless: bool = True,
@@ -2487,10 +2494,11 @@ def setup_tiktok_profile_in_local_antidetect_profile(
     bio = (description or "").strip()
     has_avatar = bool(avatar_path)
     uname = (username or "").strip().lstrip("@")
+    shown_name = (display_name or "").strip()
     do_lang = bool(change_language)
-    if not bio and not has_avatar and not uname and not do_lang:
+    if not bio and not has_avatar and not uname and not shown_name and not do_lang:
         raise LocalAntidetectError(
-            "Не заданы смена языка, bio, аватарка или юзернейм для TikTok."
+            "Не заданы смена языка, bio, аватарка, юзернейм или имя для TikTok."
         )
     parts: list[str] = []
     if do_lang:
@@ -2501,6 +2509,8 @@ def setup_tiktok_profile_in_local_antidetect_profile(
         parts.append("фото профиля")
     if uname:
         parts.append("юзернейм")
+    if shown_name:
+        parts.append("имя")
     _log(
         "Local antidetect: редактирование TikTok-профиля ("
         + ", ".join(parts)
@@ -2544,6 +2554,38 @@ def setup_tiktok_profile_in_local_antidetect_profile(
         ws_url = api.wait_for_cdp_ws_url(session_id, timeout_s=120.0)
         _log(f"Local antidetect: cdp_ws_url={ws_url!r}")
 
+        def _save_nickname_cooldown(available_at=None) -> None:
+            from zaliver.ui.profile_avatar_data import (
+                tiktok_nickname_change_blocked_label,
+                tiktok_nickname_change_cooldown_payload,
+            )
+
+            payload = tiktok_nickname_change_cooldown_payload(
+                available_at=available_at
+            )
+            api.merge_profile_custom_data(profile_id, payload)
+            label = tiktok_nickname_change_blocked_label(payload)
+            _log(
+                "Local antidetect: в custom_data сохранён лимит ника TikTok "
+                f"(снова можно после {label})."
+            )
+
+        def _save_username_cooldown(available_at=None) -> None:
+            from zaliver.ui.profile_avatar_data import (
+                tiktok_username_change_blocked_label,
+                tiktok_username_change_cooldown_payload,
+            )
+
+            payload = tiktok_username_change_cooldown_payload(
+                available_at=available_at
+            )
+            api.merge_profile_custom_data(profile_id, payload)
+            label = tiktok_username_change_blocked_label(payload)
+            _log(
+                "Local antidetect: в custom_data сохранён лимит юзернейма TikTok "
+                f"(снова можно после {label})."
+            )
+
         with sync_playwright() as p:
             browser, _context, page = _playwright_page_from_local_session_cdp(
                 p, api, session_id, ws_url
@@ -2554,11 +2596,14 @@ def setup_tiktok_profile_in_local_antidetect_profile(
                     description=bio or None,
                     avatar_path=avatar_path,
                     username=uname or None,
+                    display_name=shown_name or None,
                     change_language=do_lang,
                     session_login=login,
                     session_password=pwd,
                     session_twofa=twofa,
                     profile_id=profile_id,
+                    on_nickname_changed=_save_nickname_cooldown,
+                    on_username_changed=_save_username_cooldown,
                 )
             finally:
                 _close_playwright_browser(browser)

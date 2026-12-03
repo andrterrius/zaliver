@@ -134,6 +134,9 @@ class ChannelEditTabPane(QWidget):
     def _is_instagram(self) -> bool:
         return self._platform in (PLATFORM_INSTAGRAM, PLATFORM_TIKTOK)
 
+    def _name_cooldown_platform(self) -> str:
+        return "tiktok" if self._platform == PLATFORM_TIKTOK else "youtube"
+
     def _names_section_title(self) -> str:
         return "Юзернейм" if self._is_instagram() else "Название канала"
 
@@ -540,6 +543,9 @@ class ChannelEditTabPane(QWidget):
         self._form_idx_language = form.count() - 1
         form.addWidget(self._build_avatar_names_row())
         self._form_idx_avatar_names = form.count() - 1
+        self._display_name_box = self._build_display_name_section()
+        form.addWidget(self._display_name_box)
+        self._form_idx_display_name = form.count() - 1
         self._video_title_box = self._build_video_title_section()
         form.addWidget(self._video_title_box)
         self._form_idx_video = form.count() - 1
@@ -607,6 +613,14 @@ class ChannelEditTabPane(QWidget):
         if is_ig:
             self._toggle_video_title.setChecked(False)
             self._toggle_link.setChecked(False)
+        show_language = self._platform != PLATFORM_TIKTOK
+        self._change_language.setVisible(show_language)
+        show_display_name = self._platform == PLATFORM_TIKTOK
+        self._display_name_box.setVisible(show_display_name)
+        if not show_display_name:
+            self._toggle_display_name.setChecked(False)
+        if not show_language:
+            self._change_language.setChecked(False)
         self._change_language.setToolTip(self._change_language_tooltip())
         self._names_section_label.setText(self._names_section_title())
         self._names_edit.setPlaceholderText(self._names_placeholder())
@@ -707,6 +721,47 @@ class ChannelEditTabPane(QWidget):
         names_l.addWidget(self._names_source_label_widget, 0)
 
         return self._avatar_names_host
+
+    def _build_display_name_section(self) -> QGroupBox:
+        """TikTok Name — отдельно от юзернейма."""
+        box = QGroupBox()
+        box.setObjectName("channelEditSection")
+        lay = _section_layout(box)
+        self._toggle_display_name = ToggleSwitch()
+        self._toggle_display_name.setChecked(False)
+        self._btn_pick_display_names = self._make_import_button(
+            self._pick_display_names_file
+        )
+        header, _label = self._section_header(
+            self._toggle_display_name,
+            "Имя пользователя",
+            self._btn_pick_display_names,
+        )
+        lay.addLayout(header, 0)
+        self._display_name_edit = self._compact_text_edit(
+            "Имя пользователя — по одному на строку…",
+            fixed_height=_NAMES_FIELD_H,
+        )
+        self._display_name_edit.textChanged.connect(self._on_display_names_text_changed)
+        self._btn_display_name_wand = self._make_ai_wand(
+            default_prompt_id="builtin_channel_name",
+            window_title="Имя пользователя",
+            field=self._display_name_edit,
+        )
+        field_row, self._display_name_recent_combo = field_with_recent_picker(
+            self._display_name_edit,
+            recent=[],
+            tooltip="Недавние имена пользователей",
+            on_filled=self._on_display_names_text_changed,
+            side_extras=[self._btn_display_name_wand],
+        )
+        lay.addWidget(field_row, 1)
+        self._display_names_source_label_widget = QLabel("")
+        self._display_names_source_label_widget.setObjectName("hint")
+        self._display_names_source_label_widget.setVisible(False)
+        lay.addWidget(self._display_names_source_label_widget, 0)
+        self._display_names: list[str] = []
+        return box
 
     def _wire_hint_button(self, btn: QPushButton, field: QPlainTextEdit) -> None:
         from zaliver.ui.title_variables_ui import (
@@ -881,6 +936,7 @@ class ChannelEditTabPane(QWidget):
         self._toggle_avatar.toggled.connect(self._on_section_toggle)
         self._toggle_desc.toggled.connect(self._on_section_toggle)
         self._toggle_names.toggled.connect(self._on_section_toggle)
+        self._toggle_display_name.toggled.connect(self._on_section_toggle)
         self._toggle_link.toggled.connect(self._on_section_toggle)
         self._toggle_video_title.toggled.connect(self._on_section_toggle)
 
@@ -911,6 +967,13 @@ class ChannelEditTabPane(QWidget):
         self._btn_names_wand.setEnabled(names_on and self._ai_generate_fn is not None)
         self._btn_pick_names.setEnabled(names_on and not self._is_detecting())
 
+        display_on = self._toggle_display_name.isChecked()
+        self._display_name_edit.setEnabled(display_on)
+        self._btn_display_name_wand.setEnabled(
+            display_on and self._ai_generate_fn is not None
+        )
+        self._btn_pick_display_names.setEnabled(display_on and not self._is_detecting())
+
         link_on = self._toggle_link.isChecked()
         self._link_title_edit.setEnabled(link_on)
         self._link_url_edit.setEnabled(link_on)
@@ -939,7 +1002,10 @@ class ChannelEditTabPane(QWidget):
 
     def set_selected_profiles(self, profiles: list[dict[str, object]]) -> None:
         self._profiles = list(profiles)
-        self._rows = build_selected_profile_avatar_rows(self._profiles)
+        self._rows = build_selected_profile_avatar_rows(
+            self._profiles,
+            platform=self._name_cooldown_platform(),
+        )
         self._refresh_assignment()
 
     def set_running(self, running: bool) -> None:
@@ -948,6 +1014,11 @@ class ChannelEditTabPane(QWidget):
         self._change_language.setEnabled(not running)
         self._btn_pick_names.setEnabled(
             not running and self._toggle_names.isChecked() and not self._is_detecting()
+        )
+        self._btn_pick_display_names.setEnabled(
+            not running
+            and self._toggle_display_name.isChecked()
+            and not self._is_detecting()
         )
         self._btn_pick_desc.setEnabled(
             not running and self._toggle_desc.isChecked() and not self._is_detecting()
@@ -1002,6 +1073,8 @@ class ChannelEditTabPane(QWidget):
         self._on_section_toggle()
 
     def change_language_before_edit(self) -> bool:
+        if self._platform == PLATFORM_TIKTOK:
+            return False
         return bool(self._change_language.isChecked())
 
     def validate_form(self) -> str | None:
@@ -1010,6 +1083,11 @@ class ChannelEditTabPane(QWidget):
         video_titles = self._current_video_titles()
         has_avatar = self._toggle_avatar.isChecked() and bool(self._avatar_pngs)
         has_names = self._toggle_names.isChecked() and bool(self._current_channel_names())
+        has_display_names = (
+            self._platform == PLATFORM_TIKTOK
+            and self._toggle_display_name.isChecked()
+            and bool(self._current_display_names())
+        )
         has_descriptions = self._toggle_desc.isChecked() and bool(
             self._current_channel_descriptions()
         )
@@ -1020,8 +1098,11 @@ class ChannelEditTabPane(QWidget):
             and not video_titles
             and not has_avatar
             and not has_names
+            and not has_display_names
             and not self.change_language_before_edit()
         ):
+            if self._platform == PLATFORM_TIKTOK:
+                return "Включите и заполните хотя бы один раздел."
             return "Включите и заполните хотя бы один раздел или отметьте «Поменять язык»."
         if self._toggle_link.isChecked():
             titles = parse_cycling_field_lines(self._link_title_edit.toPlainText())
@@ -1040,10 +1121,11 @@ class ChannelEditTabPane(QWidget):
         msg_parts: list[str] = []
         desc_count = len(self._current_channel_descriptions())
         if self._is_instagram():
+            is_tiktok = self._platform == PLATFORM_TIKTOK
             if self.change_language_before_edit():
                 msg_parts.append(
-                    f"• смена языка Instagram на русский — для всех {profile_count} "
-                    "профилей (перед остальными шагами)"
+                    "• смена языка Instagram на русский — для всех "
+                    f"{profile_count} профилей (перед остальными шагами)"
                 )
             with_username = sum(
                 1
@@ -1055,6 +1137,40 @@ class ChannelEditTabPane(QWidget):
                 msg_parts.append(
                     f"• юзернейм — {with_username} из {profile_count}"
                 )
+            if is_tiktok:
+                with_display = sum(
+                    1
+                    for a in assignments
+                    if str(a.get("display_name") or "").strip()
+                    and not a.get("skip_nickname_change")
+                )
+                if with_display:
+                    msg_parts.append(
+                        f"• имя пользователя — {with_display} из {profile_count}"
+                    )
+            if self._platform == PLATFORM_TIKTOK:
+                skipped_username = sum(
+                    1
+                    for a in assignments
+                    if str(a.get("channel_name") or "").strip()
+                    and a.get("skip_name_change")
+                )
+                skipped_nickname = sum(
+                    1
+                    for a in assignments
+                    if str(a.get("display_name") or "").strip()
+                    and a.get("skip_nickname_change")
+                )
+                if skipped_username:
+                    msg_parts.append(
+                        "• юзернейм не меняем, лимит 30 дней — "
+                        f"{skipped_username} из {profile_count}"
+                    )
+                if skipped_nickname:
+                    msg_parts.append(
+                        "• ник не меняем, лимит 7 дней — "
+                        f"{skipped_nickname} из {profile_count}"
+                    )
             if desc_count > 1:
                 msg_parts.append(f"• bio — {desc_count} вариантов по профилям")
             elif desc_count == 1:
@@ -1062,10 +1178,12 @@ class ChannelEditTabPane(QWidget):
             with_avatar = sum(1 for a in assignments if a.get("avatar_png"))
             if with_avatar:
                 msg_parts.append(f"• фото профиля — {with_avatar} из {profile_count}")
-            return (
-                "Применить настройки профиля в Instagram?\n\n"
-                + "\n".join(msg_parts)
+            title = (
+                "Применить настройки профиля в TikTok?"
+                if is_tiktok
+                else "Применить настройки профиля в Instagram?"
             )
+            return title + "\n\n" + "\n".join(msg_parts)
 
         if self.change_language_before_edit():
             msg_parts.append(
@@ -1157,7 +1275,11 @@ class ChannelEditTabPane(QWidget):
         return bool(self._current_video_titles())
 
     def has_profile_customization(self) -> bool:
-        if not self._toggle_avatar.isChecked() and not self._toggle_names.isChecked():
+        if (
+            not self._toggle_avatar.isChecked()
+            and not self._toggle_names.isChecked()
+            and not self._toggle_display_name.isChecked()
+        ):
             return False
         return bool(self.profile_assignments())
 
@@ -1165,6 +1287,9 @@ class ChannelEditTabPane(QWidget):
         out: list[dict[str, object]] = []
         avatar_on = self._toggle_avatar.isChecked()
         names_on = self._toggle_names.isChecked()
+        display_on = (
+            self._platform == PLATFORM_TIKTOK and self._toggle_display_name.isChecked()
+        )
         desc_on = self._toggle_desc.isChecked()
         video_on = self._toggle_video_title.isChecked()
         for row in self._rows:
@@ -1182,6 +1307,9 @@ class ChannelEditTabPane(QWidget):
             channel_name = str(row.get("channel_name") or "").strip()
             if not names_on:
                 channel_name = ""
+            display_name = str(row.get("display_name") or "").strip()
+            if not display_on:
+                display_name = ""
             channel_description = str(row.get("channel_description") or "").strip()
             if not desc_on:
                 channel_description = ""
@@ -1189,10 +1317,14 @@ class ChannelEditTabPane(QWidget):
             if not video_on:
                 video_default_title = ""
             skip_name = bool(row.get("skip_name_change"))
+            skip_nickname = bool(row.get("skip_nickname_change"))
+            will_rename = bool(channel_name) and not skip_name
+            will_set_display = bool(display_name) and not skip_nickname
             if (
                 not avatar_bytes
                 and not channel_description
-                and not (channel_name and not skip_name)
+                and not will_rename
+                and not will_set_display
                 and not video_default_title
             ):
                 continue
@@ -1201,8 +1333,10 @@ class ChannelEditTabPane(QWidget):
                     "profile_id": pid,
                     "avatar_png": avatar_bytes,
                     "channel_name": channel_name or None,
+                    "display_name": display_name or None,
                     "channel_description": channel_description or None,
                     "skip_name_change": skip_name,
+                    "skip_nickname_change": skip_nickname,
                     "video_default_title": video_default_title or None,
                 }
             )
@@ -1217,6 +1351,45 @@ class ChannelEditTabPane(QWidget):
         if not self._toggle_names.isChecked():
             return []
         return parse_cycling_field_lines(self._names_edit.toPlainText())
+
+    def _current_display_names(self) -> list[str]:
+        if self._platform != PLATFORM_TIKTOK or not self._toggle_display_name.isChecked():
+            return []
+        return parse_cycling_field_lines(self._display_name_edit.toPlainText())
+
+    def display_names_for_remember(self) -> list[str]:
+        return self._current_display_names()
+
+    def name_fields_blocked_message(self) -> str:
+        """Поля юзернейма/имени заполнены, но у профилей ещё лимит смены."""
+        want_username = bool(self._current_channel_names())
+        want_display = bool(self._current_display_names())
+        if not want_username and not want_display:
+            return ""
+        lines: list[str] = []
+        for row in self._rows:
+            pid = str(row.get("profile_id") or "").strip()
+            if not pid:
+                continue
+            blocked: list[str] = []
+            if want_username and row.get("skip_name_change"):
+                blocked.append("юзернейм")
+            if want_display and row.get("skip_nickname_change"):
+                blocked.append("имя")
+            if not blocked:
+                continue
+            label = str(row.get("profile_name") or pid).strip() or pid
+            reason = str(row.get("name_change_reason") or "").strip()
+            line = f"• {label}: не меняем {', '.join(blocked)}"
+            if reason:
+                line += f" — {reason}"
+            lines.append(line)
+        if not lines:
+            return ""
+        return (
+            "Поля заполнены, но у выбранных профилей ещё не вышел лимит:\n\n"
+            + "\n".join(lines)
+        )
 
     def _current_video_titles(self) -> list[str]:
         if not self._toggle_video_title.isChecked():
@@ -1257,6 +1430,34 @@ class ChannelEditTabPane(QWidget):
         self._names_source_label_widget.setText(Path(path).name)
         self._names_source_label_widget.setVisible(True)
         self._on_names_text_changed()
+
+    def _pick_display_names_file(self) -> None:
+        if self._is_detecting():
+            return
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Импорт имён пользователя",
+            "",
+            "Текстовые файлы (*.txt *.csv);;Все файлы (*.*)",
+        )
+        if not path:
+            return
+        try:
+            names = parse_channel_names_file(path)
+        except OSError as exc:
+            QMessageBox.warning(
+                self, "Редактирование канала", f"Не удалось прочитать файл:\n{exc}"
+            )
+            return
+        if not names:
+            QMessageBox.warning(
+                self, "Редактирование канала", "В файле не найдено имён пользователя."
+            )
+            return
+        self._display_name_edit.setPlainText("\n".join(names))
+        self._display_names_source_label_widget.setText(Path(path).name)
+        self._display_names_source_label_widget.setVisible(True)
+        self._on_display_names_text_changed()
 
     def _pick_desc_file(self) -> None:
         if self._is_detecting():
@@ -1492,6 +1693,20 @@ class ChannelEditTabPane(QWidget):
                 self._names_source_label_widget.setVisible(False)
         self._refresh_assignment()
 
+    def _on_display_names_text_changed(self) -> None:
+        if self._is_detecting():
+            return
+        self._display_names = self._current_display_names()
+        if self._display_names:
+            self._display_names_source_label_widget.setText(
+                f"{len(self._display_names)} имён"
+            )
+            self._display_names_source_label_widget.setVisible(True)
+        else:
+            self._display_names_source_label_widget.clear()
+            self._display_names_source_label_widget.setVisible(False)
+        self._refresh_assignment()
+
     def _on_video_titles_text_changed(self) -> None:
         if self._is_detecting():
             return
@@ -1515,6 +1730,7 @@ class ChannelEditTabPane(QWidget):
     def _refresh_assignment(self) -> None:
         avatars = self._avatar_pngs if self._toggle_avatar.isChecked() else []
         names = self._current_channel_names() if self._toggle_names.isChecked() else []
+        display_names = self._current_display_names()
         descriptions = (
             self._current_channel_descriptions() if self._toggle_desc.isChecked() else []
         )
@@ -1527,9 +1743,11 @@ class ChannelEditTabPane(QWidget):
             shuffle=False,
             channel_names=names,
             shuffle_names=False,
+            display_names=display_names,
             channel_descriptions=descriptions,
             video_default_titles=titles,
             shuffle_video_titles=False,
+            platform=self._name_cooldown_platform(),
         )
         self._update_select_button()
         self._update_status_summary()
@@ -1550,6 +1768,8 @@ class ChannelEditTabPane(QWidget):
         parts: list[str] = []
         if self._avatar_pngs and self._toggle_avatar.isChecked():
             parts.append(f"Фото профиля: {len(self._avatar_pngs)}.")
+        if self._display_names and self._platform == PLATFORM_TIKTOK:
+            parts.append(f"Имён пользователя: {len(self._display_names)}.")
         if self._channel_names:
             if self._is_instagram():
                 parts.append(f"Юзернеймов: {len(self._channel_names)}.")

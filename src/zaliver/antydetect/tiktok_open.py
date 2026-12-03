@@ -1014,6 +1014,7 @@ def upload_tiktok_reel_in_profile(
     on_each_done=None,
     warmup_minutes: int = 0,
     recommend_music: bool = False,
+    publish_before_checks: bool = False,
 ) -> dict:
     """Dolphin → TikTok → «Новая публикация» → файл → Share (Reels)."""
     from zaliver.tiktok_upload.reels_upload import run_tiktok_reels_upload
@@ -1073,6 +1074,7 @@ def upload_tiktok_reel_in_profile(
                         scheduled_batch=scheduled_batch,
                         warmup_minutes=warmup_minutes,
                         recommend_music=recommend_music,
+                        publish_before_checks=publish_before_checks,
                     )
                 finally:
                     if own_page:
@@ -1169,6 +1171,7 @@ def upload_tiktok_reel_in_profile(
                 scheduled_batch=scheduled_batch,
                         warmup_minutes=warmup_minutes,
                         recommend_music=recommend_music,
+                        publish_before_checks=publish_before_checks,
                 on_each_done=on_each_done,
             )
             _log(
@@ -1314,6 +1317,7 @@ def upload_tiktok_reel_in_local_antidetect_profile(
     on_each_done=None,
     warmup_minutes: int = 0,
     recommend_music: bool = False,
+    publish_before_checks: bool = False,
 ) -> dict:
     """Локальный антидетект → TikTok → «Новая публикация» → файл → Share (Reels)."""
     from zaliver.tiktok_upload.reels_upload import run_tiktok_reels_upload
@@ -1400,6 +1404,7 @@ def upload_tiktok_reel_in_local_antidetect_profile(
                         scheduled_batch=scheduled_batch,
                         warmup_minutes=warmup_minutes,
                         recommend_music=recommend_music,
+                        publish_before_checks=publish_before_checks,
                     )
                 finally:
                     if own_page:
@@ -1596,6 +1601,7 @@ def upload_tiktok_reel_in_local_antidetect_profile(
                 scheduled_batch=scheduled_batch,
                         warmup_minutes=warmup_minutes,
                         recommend_music=recommend_music,
+                        publish_before_checks=publish_before_checks,
                 on_each_done=on_each_done,
             )
             _log(

@@ -185,6 +185,16 @@ def _job_playback_speed(settings: Dict[str, Any]) -> float:
         return 1.0
 
 
+def _no_effects_playback_speed(options: Dict[str, Any], ui_settings: Dict[str, Any], *, randomize: bool) -> float:
+    if not options.get("playback_speed_enabled", options.get("audio_speed_enabled", True)):
+        return 1.0
+    bounds = options.get("random_bounds") if randomize else options.get("manual_bounds")
+    if randomize or (isinstance(bounds, dict) and bounds):
+        parsed = RandomUniquifyBounds.from_options_dict(bounds or {})
+        return float(random.uniform(parsed.playback_speed_min, parsed.playback_speed_max))
+    return _job_playback_speed(ui_settings)
+
+
 # Минимальный размер фрагмента (кадры); слишком мелкие части ломают concat и тайминг.
 _MIN_FRAMES_PER_CHUNK = 180
 # Не дробить ролик на больше стольки частей (склейка, тайминг, диск).
@@ -809,6 +819,9 @@ class ProcessingService:
                     no_effects = bool(one_copy_no_effects and copy_index == 1)
                     if no_effects:
                         settings = neutral_uniquify_settings().to_dict()
+                        settings["playback_speed_factor"] = _no_effects_playback_speed(
+                            options, ui_settings, randomize=randomize
+                        )
                     elif randomize:
                         rb = RandomUniquifyBounds.from_options_dict(
                             options.get("random_bounds") or {}
@@ -903,7 +916,7 @@ class ProcessingService:
                     if no_effects:
                         log(
                             f"{job.tag(n_jobs)} — без эффектов уникализации "
-                            f"(только фоновый трек и текст, если включены)"
+                            f"(ускорение, фоновый трек и текст, если включены)"
                         )
                     elif randomize:
                         log(

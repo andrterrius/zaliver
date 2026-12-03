@@ -2409,6 +2409,22 @@ def click_tiktok_allow_all_cookies(page, *, max_seconds: float = 30.0) -> bool:
     return False
 
 
+def select_tiktok_personalized_ads_if_present(page) -> bool:
+    """Выбрать первый Select только в окне выбора рекламы TikTok."""
+    try:
+        dialog = page.locator('[role="dialog"]:has(.webapp-pa-prompt)')
+        buttons = dialog.locator('.webapp-pa-prompt_container__pa_button')
+        for i in range(buttons.count()):
+            button = buttons.nth(i)
+            if button.is_visible(timeout=200):
+                button.click(timeout=2000)
+                _log("TikTok: выбрана первая кнопка Select в окне рекламы.")
+                return True
+    except Exception as exc:
+        _log(f"TikTok: не удалось выбрать настройки рекламы: {exc!r}")
+    return False
+
+
 def accept_tiktok_cookie_consent_if_present(
     page, *, max_seconds: float = 30.0, appear_seconds: float = 0.0
 ) -> bool:
@@ -2418,6 +2434,7 @@ def accept_tiktok_cookie_consent_if_present(
     """
     deadline = time.monotonic() + max(0.0, appear_seconds)
     while True:
+        select_tiktok_personalized_ads_if_present(page)
         if _is_cookie_consent_screen(page):
             _log(
                 f"TikTok: экран согласия на cookies "

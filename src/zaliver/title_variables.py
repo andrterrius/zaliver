@@ -296,6 +296,15 @@ def expand_title_variables(text: str, ctx: TitleVariableContext) -> str:
     return out
 
 
+def expand_tiktok_title_description(title: str, description: str, ctx: TitleVariableContext) -> tuple[str, str]:
+    """Expand identical TikTok templates once so random choices stay identical."""
+    expanded_title = expand_title_variables(title, ctx)
+    expanded_description = (
+        expanded_title if title == description else expand_title_variables(description, ctx)
+    )
+    return expanded_title, expanded_description
+
+
 def expand_and_limit_title(
     text: str,
     ctx: TitleVariableContext,

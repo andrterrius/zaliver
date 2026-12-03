@@ -12,7 +12,7 @@ from zaliver.tiktok_upload.tiktok_availability import (
     verify_tiktok_home_available,
 )
 from zaliver.tiktok_upload.logutil import emit_tiktok_log, tiktok_entrypoint
-from zaliver.tiktok_upload.register import TIKTOK_URL, _navigate_page_to
+from zaliver.tiktok_upload.register import TIKTOK_URL, _navigate_page_to, select_tiktok_personalized_ads_if_present
 
 
 def _log(message: str) -> None:
@@ -106,6 +106,7 @@ def _ensure_reels_feed(page) -> None:
     else:
         _navigate_page_to(page, TIKTOK_URL, label="For You")
         page.wait_for_timeout(1_500)
+    select_tiktok_personalized_ads_if_present(page)
     _click_foryou_nav_if_present(page)
     try:
         page.wait_for_selector(_FEED_READY_SEL, timeout=45_000)
@@ -909,6 +910,7 @@ def warmup_recommendations_for_duration(page, seconds: float) -> None:
     deadline = time.monotonic() + duration
     watched = 0
     while time.monotonic() < deadline:
+        select_tiktok_personalized_ads_if_present(page)
         previous = _current_video_src(page)
         remaining = deadline - time.monotonic()
         if remaining <= 0:

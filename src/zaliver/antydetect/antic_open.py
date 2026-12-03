@@ -5551,6 +5551,7 @@ class _YtInstIgJob:
     schedule_ats: list | None = None
     warmup_minutes: int = 0
     recommend_music: bool = False
+    publish_before_checks: bool = False
     done: threading.Event = field(default_factory=threading.Event)
     result: dict | None = None
     error: BaseException | None = None
@@ -6093,6 +6094,7 @@ class _YtInstTtPipeline:
                             schedule_publish_at=sched_at,
                             warmup_minutes=job.warmup_minutes,
                             recommend_music=job.recommend_music,
+                            publish_before_checks=job.publish_before_checks,
                         )
                         batch_results.append(one)
                         if job.on_success is not None:
@@ -6346,6 +6348,7 @@ def _run_youtube_and_instagram_parallel(
     tt_session_twofa: str = "",
     tiktok_warmup_minutes: int = 0,
     tiktok_recommend_music: bool = False,
+    tiktok_publish_before_checks: bool = False,
     on_tiktok_success: Callable[[dict], None] | None = None,
     on_tiktok_error: Callable[[BaseException], None] | None = None,
     skip_youtube: bool = False,
@@ -6608,6 +6611,7 @@ def _run_youtube_and_instagram_parallel(
             schedule_ats=tt_schedule_ats,
             warmup_minutes=tiktok_warmup_minutes,
             recommend_music=tiktok_recommend_music,
+            publish_before_checks=tiktok_publish_before_checks,
             on_success=on_tiktok_success,
             on_error=on_tiktok_error,
             youtube_done=yt_done_event,
@@ -7110,6 +7114,7 @@ def _run_youtube_then_instagram_session(
     tt_session_twofa: str = "",
     tiktok_warmup_minutes: int = 0,
     tiktok_recommend_music: bool = False,
+    tiktok_publish_before_checks: bool = False,
     on_tiktok_success: Callable[[dict], None] | None = None,
     on_tiktok_error: Callable[[BaseException], None] | None = None,
     skip_youtube: bool = False,
@@ -7150,6 +7155,7 @@ def _run_youtube_then_instagram_session(
         tt_session_twofa=tt_session_twofa,
                     tiktok_warmup_minutes=tiktok_warmup_minutes,
                     tiktok_recommend_music=tiktok_recommend_music,
+                    tiktok_publish_before_checks=tiktok_publish_before_checks,
         on_tiktok_success=on_tiktok_success,
         on_tiktok_error=on_tiktok_error,
         skip_youtube=skip_youtube,
@@ -7249,6 +7255,7 @@ def upload_youtube_and_instagram_in_profile(
     tt_session_twofa: str = "",
     tiktok_warmup_minutes: int = 0,
     tiktok_recommend_music: bool = False,
+    tiktok_publish_before_checks: bool = False,
     on_tiktok_success=None,
     on_tiktok_error=None,
     skip_youtube: bool = False,
@@ -7363,6 +7370,7 @@ def upload_youtube_and_instagram_in_profile(
                     tt_session_twofa=tt_session_twofa,
                     tiktok_warmup_minutes=tiktok_warmup_minutes,
                     tiktok_recommend_music=tiktok_recommend_music,
+                    tiktok_publish_before_checks=tiktok_publish_before_checks,
                     on_tiktok_success=on_tiktok_success,
                     on_tiktok_error=on_tiktok_error,
                     skip_youtube=skip_youtube,
@@ -7562,6 +7570,7 @@ def upload_youtube_and_instagram_in_local_antidetect_profile(
     tt_session_twofa: str = "",
     tiktok_warmup_minutes: int = 0,
     tiktok_recommend_music: bool = False,
+    tiktok_publish_before_checks: bool = False,
     on_tiktok_success=None,
     on_tiktok_error=None,
     skip_youtube: bool = False,
@@ -7792,6 +7801,7 @@ def upload_youtube_and_instagram_in_local_antidetect_profile(
                         tt_session_twofa=tt_twofa,
                     tiktok_warmup_minutes=tiktok_warmup_minutes,
                     tiktok_recommend_music=tiktok_recommend_music,
+                    tiktok_publish_before_checks=tiktok_publish_before_checks,
                         on_tiktok_success=on_tiktok_success,
                         on_tiktok_error=on_tiktok_error,
                         skip_youtube=skip_youtube,

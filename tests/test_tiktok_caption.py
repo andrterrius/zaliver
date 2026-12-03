@@ -3,6 +3,19 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from zaliver.tiktok_upload import reels_upload
+from zaliver.title_variables import TitleVariableContext, expand_tiktok_title_description
+
+
+def test_identical_random_caption_is_expanded_once():
+    template = "День {rand_num:1-31} {rand:играю|бегаю}\n\n{rand:#рек|#реки}"
+    ctx = TitleVariableContext()
+    with patch("zaliver.title_variables.random.randint", return_value=21) as randint, patch(
+        "zaliver.title_variables.random.choice", side_effect=lambda options: options[0]
+    ) as choice:
+        title, description = expand_tiktok_title_description(template, template, ctx)
+    assert reels_upload._build_tiktok_caption(title, description) == "День 21 играю\n\n#рек"
+    assert randint.call_count == 1
+    assert choice.call_count == 2
 
 
 def test_caption_combines_title_and_description_without_repeating_title():

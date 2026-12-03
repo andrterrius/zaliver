@@ -210,6 +210,7 @@ from zaliver.title_variables import (
     TitleVariableContext,
     expand_and_limit_title,
     expand_title_variables,
+    expand_tiktok_title_description,
     platform_title_or_youtube,
 )
 
@@ -1215,7 +1216,7 @@ class MainWindow(QWidget):
         self.one_copy_no_effects.setToolTip(
             "Первая копия каждого исходника без уникализации: "
             "яркость, контраст, шум и прочие эффекты не применяются; "
-            "добавляются только фоновый трек и текст на видео."
+            "ускорение, фоновый трек и текст применяются, если включены."
         )
         copies_row = QHBoxLayout()
         copies_row.setContentsMargins(0, 0, 0, 0)
@@ -1656,7 +1657,7 @@ class MainWindow(QWidget):
         self.fx_noise_enabled.setChecked(False)
         self.fx_noise_enabled.blockSignals(False)
         self.audio_speed = _fx_enable(
-            "Применять скорость видео+аудио. Выкл. — скорость 1.0×."
+            "Ускорять видео и исходный звук. Выкл. — скорость 1.0×."
         )
         self._fx_enable_checks = [
             self.fx_brightness_enabled,
@@ -1868,11 +1869,23 @@ class MainWindow(QWidget):
         )
         br = _bounds_row(br, "Шум", self.rb_noise, self.fx_noise_enabled)
         self.audio_speed_range = _bound_slider(
-            range_min=0.85, range_max=1.25, lo=1.0, hi=1.1, step=0.01, decimals=2
+            range_min=1.0, range_max=3.0, lo=1.0, hi=1.1, step=0.01, decimals=2
         )
-        br = _bounds_row(
-            br, "Скорость видео+аудио", self.audio_speed_range, self.audio_speed
+        self.audio_speed_range.setValues(
+            self._settings.value("playback_speed_min", 1.0, type=float),
+            self._settings.value("playback_speed_max", 1.1, type=float),
         )
+        self.audio_speed_range.rangeChanged.connect(
+            lambda low, high: (
+                self._settings.setValue("playback_speed_min", low),
+                self._settings.setValue("playback_speed_max", high),
+            )
+        )
+        speed_row = QHBoxLayout()
+        speed_row.addWidget(self.audio_speed)
+        speed_row.addWidget(QLabel("Ускорение видео"))
+        speed_row.addWidget(self.audio_speed_range, 1)
+        io_grid.addLayout(speed_row, 9, 0, 1, 2)
         self._random_bound_sliders = [
             self.rb_brightness,
             self.rb_contrast,
@@ -4571,9 +4584,15 @@ class MainWindow(QWidget):
         keep_studio_title_cb.toggled.connect(_sync_keep_studio_title_ui)
 
         tiktok_upload_warmup_cb = QCheckBox("Прогрев TikTok перед заливом")
+        tiktok_upload_warmup_cb.setChecked(True)
         tiktok_upload_warmup_cb.setToolTip("Перед каждым видео смотреть рекомендации TikTok. Длительность задаётся в настройках.")
         tiktok_upload_warmup_cb.setVisible(self._platform in (PLATFORM_TIKTOK, PLATFORM_YT_INST_TT))
+        tiktok_publish_before_checks_cb = QCheckBox("Опубликовать до проверок")
+        tiktok_publish_before_checks_cb.setChecked(False)
+        tiktok_publish_before_checks_cb.setToolTip("Не ждать завершения проверок TikTok и не отключать их перед публикацией.")
+        tiktok_publish_before_checks_cb.setVisible(self._platform in (PLATFORM_TIKTOK, PLATFORM_YT_INST_TT))
         tiktok_recommend_music_cb = QCheckBox("Подставить музыку из рекомендаций")
+        tiktok_recommend_music_cb.setChecked(True)
         tiktok_recommend_music_cb.setToolTip(
             "В редакторе Sounds выбрать случайный трек из первых пяти рекомендаций и сохранить."
         )
@@ -5165,6 +5184,7 @@ class MainWindow(QWidget):
         tiktok_opts_layout = QVBoxLayout(tiktok_opts)
         tiktok_opts_layout.setContentsMargins(0, 0, 0, 0)
         tiktok_opts_layout.setSpacing(4)
+        tiktok_opts_layout.addWidget(tiktok_publish_before_checks_cb)
         tiktok_opts_layout.addWidget(tiktok_upload_warmup_cb)
         tiktok_opts_layout.addWidget(tiktok_recommend_music_cb)
         grid.addWidget(tiktok_opts, 8, 1)
@@ -5289,6 +5309,7 @@ class MainWindow(QWidget):
                 "schedule_times_iso": schedule_times_iso,
                 "tiktok_upload_warmup": tiktok_upload_warmup_cb.isChecked(),
                 "tiktok_recommend_music": tiktok_recommend_music_cb.isChecked(),
+                "tiktok_publish_before_checks": tiktok_publish_before_checks_cb.isChecked(),
                 "schedule_warmup_shorts": schedule_warmup_shorts,
                 "schedule_warmup_shorts_recommendations": schedule_warmup_shorts_recommendations,
                 "schedule_warmup_search_query": schedule_warmup_search_query,
@@ -5315,6 +5336,7 @@ class MainWindow(QWidget):
             "schedule_times_iso": schedule_times_iso,
                 "tiktok_upload_warmup": tiktok_upload_warmup_cb.isChecked(),
                 "tiktok_recommend_music": tiktok_recommend_music_cb.isChecked(),
+                "tiktok_publish_before_checks": tiktok_publish_before_checks_cb.isChecked(),
             "schedule_warmup_shorts": schedule_warmup_shorts,
             "schedule_warmup_shorts_recommendations": schedule_warmup_shorts_recommendations,
             "schedule_warmup_search_query": schedule_warmup_search_query,
@@ -13376,6 +13398,7 @@ class MainWindow(QWidget):
         schedule_batch_size = len(schedule_times)
         tiktok_warmup_minutes = max(1, self._settings.value("tiktok/upload_warmup_minutes", 10, type=int)) if pending.get("tiktok_upload_warmup") else 0
         tiktok_recommend_music = bool(pending.get("tiktok_recommend_music"))
+        tiktok_publish_before_checks = bool(pending.get("tiktok_publish_before_checks"))
         schedule_warmup_shorts = upload_req.schedule_warmup_shorts
         schedule_warmup_shorts_recommendations = (
             upload_req.schedule_warmup_shorts_recommendations
@@ -13745,7 +13768,9 @@ class MainWindow(QWidget):
                         resolved_platform_items[platform] = ScheduledUploadItem(
                             item.video_path,
                             platform_titles[platform],
-                            expand_title_variables(item.description, item_ctx),
+                            (platform_titles[platform] if platform == PLATFORM_TIKTOK
+                             and item.description == raw_title else
+                             expand_title_variables(item.description, item_ctx)),
                             item.schedule_publish_at,
                         )
 
@@ -14157,6 +14182,7 @@ class MainWindow(QWidget):
                     include_tiktok=bool(user_wants_tiktok),
                     tiktok_warmup_minutes=tiktok_warmup_minutes,
                     tiktok_recommend_music=tiktok_recommend_music,
+                    tiktok_publish_before_checks=tiktok_publish_before_checks,
                     tt_session_login=tt_login,
                     tt_session_password=tt_pwd,
                     tt_session_twofa=tt_2fa,
@@ -14309,10 +14335,13 @@ class MainWindow(QWidget):
             tiktok_record_inline = False
             if is_instagram_upload:
                 # Подпись Reels длиннее лимита названия Studio — только expand.
-                resolved_title = expand_title_variables(task.title, var_ctx)
-                resolved_description = expand_title_variables(
-                    task.description, var_ctx
-                )
+                if self._platform == PLATFORM_TIKTOK:
+                    resolved_title, resolved_description = expand_tiktok_title_description(
+                        task.title, task.description, var_ctx
+                    )
+                else:
+                    resolved_title = expand_title_variables(task.title, var_ctx)
+                    resolved_description = expand_title_variables(task.description, var_ctx)
                 sess_login, sess_pwd, sess_2fa = self._instagram_session_credentials(
                     profile_id
                 )
@@ -14359,6 +14388,7 @@ class MainWindow(QWidget):
                 if self._platform == PLATFORM_TIKTOK:
                     ig_kw["warmup_minutes"] = tiktok_warmup_minutes
                     ig_kw["recommend_music"] = tiktok_recommend_music
+                    ig_kw["publish_before_checks"] = tiktok_publish_before_checks
                     ig_kw["schedule_publish_at"] = task.schedule_publish_at
                     expanded_batch = None
                     if task.scheduled_batch:
@@ -14369,15 +14399,14 @@ class MainWindow(QWidget):
                                 video_path=item.video_path,
                                 index=_next_upload_var_index(),
                             )
+                            item_title, item_description = expand_tiktok_title_description(
+                                item.title, item.description, item_ctx
+                            )
                             expanded_batch.append(
                                 ScheduledUploadItem(
                                     video_path=item.video_path,
-                                    title=expand_title_variables(
-                                        item.title, item_ctx
-                                    ),
-                                    description=expand_title_variables(
-                                        item.description, item_ctx
-                                    ),
+                                    title=item_title,
+                                    description=item_description,
                                     schedule_publish_at=item.schedule_publish_at,
                                 )
                             )

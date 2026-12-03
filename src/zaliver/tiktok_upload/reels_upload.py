@@ -7,7 +7,7 @@ import random
 import re
 import threading
 import time
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -15,7 +15,7 @@ from zaliver.tiktok_upload.tiktok_availability import (
     verify_tiktok_home_available,
 )
 from zaliver.tiktok_upload.logutil import emit_tiktok_log, tiktok_entrypoint
-from zaliver.tiktok_upload.register import TIKTOK_URL, _navigate_page_to
+from zaliver.tiktok_upload.register import TIKTOK_URL, _navigate_page_to, select_tiktok_personalized_ads_if_present
 from zaliver.text_format import (
     BLANK_LINE_BRAILLE,
     blank_line_gap_count,
@@ -3272,6 +3272,7 @@ def _click_sidebar_upload(page, *, max_seconds: float = 90.0) -> None:
     deadline = time.monotonic() + max(10.0, float(max_seconds))
     last_url = ""
     while time.monotonic() < deadline:
+        select_tiktok_personalized_ads_if_present(page)
         if _studio_upload_page_ready(page):
             return
         try:
@@ -3465,6 +3466,32 @@ def _copyright_checks_passed(page) -> bool:
     return _visible_text_match_count(page, _CHECKING_OK_RE) > 0
 
 
+def _content_check_card(page):
+    """Find the active content check without touching other TikTok switches."""
+    return page.locator(".card").filter(
+        has=page.locator('.status-checking[data-show="true"]')
+    ).filter(has=page.locator('.headline-switch .Switch__content'))
+
+
+def _disable_content_check(page) -> bool:
+    try:
+        cards = _content_check_card(page)
+        for i in range(int(cards.count())):
+            card = cards.nth(i)
+            if not card.is_visible():
+                continue
+            switch = card.locator('.headline-switch .Switch__content').first
+            if switch.get_attribute('aria-checked') != 'true':
+                continue
+            switch.click(timeout=2_000)
+            page.wait_for_timeout(300)
+            if switch.get_attribute('aria-checked') == 'false':
+                return True
+    except Exception:
+        pass
+    return False
+
+
 def _wait_copyright_checks_done(
     page, *, timeout_s: float = 1_200.0, on_tick=None
 ) -> None:
@@ -3472,6 +3499,8 @@ def _wait_copyright_checks_done(
     started = time.monotonic()
     logged = False
     last_tick = 0.0
+    content_check_started = None
+    last_disable_attempt = 0.0
     deadline = started + max(30.0, float(timeout_s))
     while time.monotonic() < deadline:
         _dismiss_studio_modals(page)
@@ -3484,6 +3513,24 @@ def _wait_copyright_checks_done(
                 pass
         passed = _copyright_checks_passed(page)
         in_progress = _copyright_check_in_progress(page)
+        try:
+            cards = _content_check_card(page)
+            content_checking = any(
+                cards.nth(i).is_visible(timeout=80) for i in range(int(cards.count()))
+            )
+        except Exception:
+            content_checking = False
+        if content_checking:
+            if content_check_started is None:
+                content_check_started = now
+            elif now - content_check_started >= 180 and now - last_disable_attempt >= 5:
+                last_disable_attempt = now
+                if _disable_content_check(page):
+                    _log("TikToks upload: проверка контента длится не менее трёх минут, отключили Content check lite.")
+                    content_check_started = None
+                    continue
+        else:
+            content_check_started = None
         if passed and not in_progress:
             _log(
                 "TikToks upload: проверка музыки/контента — "
@@ -3516,6 +3563,113 @@ def _wait_copyright_checks_done(
 def _snap_tiktok_schedule_minute(minute: int) -> int:
     """Список минут TikTok — шаг 5."""
     return max(0, min(55, (int(minute) // 5) * 5))
+
+
+def _tiktok_timezone_offset(text: str) -> timedelta | None:
+    match = re.search(r"\b(?:GMT|UTC)\s*([+-])\s*(\d{1,2})(?::?(\d{2}))?", text, re.I)
+    if not match:
+        return timedelta(0) if re.search(r"\b(?:GMT|UTC)\b", text, re.I) else None
+    hours, minutes = int(match.group(2)), int(match.group(3) or 0)
+    if hours > 14 or minutes > 59:
+        return None
+    offset = timedelta(hours=hours, minutes=minutes)
+    return -offset if match.group(1) == "-" else offset
+
+
+def _tiktok_schedule_local_datetime(page, dt: datetime) -> datetime:
+    """Выбираем пояс компьютера либо используем текущий пояс профиля TikTok."""
+    from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+    try:
+        from tzlocal import get_localzone
+        local_zone = get_localzone()
+        local_dt = dt.astimezone(local_zone)
+        zone_name = getattr(local_zone, "key", str(local_zone))
+    except Exception:
+        local_dt = dt.astimezone()
+        zone_name = ""
+
+    raw = ""
+    current_zone = None
+    field = None
+    try:
+        controls = page.locator('.timezone-select:visible')
+        if not controls.count():
+            _log("TikToks upload: выбор часового пояса не найден, используется локальное время компьютера.")
+            return local_dt
+        control = controls.first
+        inputs = control.locator('input')
+        if inputs.count():
+            field = inputs.first
+            raw = (field.input_value(timeout=2_000) or "").strip()
+
+        # На странице могут быть и другие списки (часы и минуты). Ищем
+        # именно список, в котором находятся пункты часовых поясов.
+        listbox = page.locator('[role="listbox"]:visible').filter(
+            has=page.locator('.timezone-option')
+        ).first
+        if not listbox.count():
+            trigger = control.locator('[role="combobox"]').first
+            trigger.click(timeout=5_000)
+            listbox.wait_for(state="visible", timeout=5_000)
+
+        options = listbox.locator('[role="option"]')
+        entries = options.evaluate_all("""items => items.map(el => ({
+            zone: (el.getAttribute('data-value') || '').replace(/^"|"$/g, ''),
+            label: (el.innerText || '').trim(),
+            selected: el.getAttribute('aria-selected') === 'true' || el.getAttribute('data-selected') === 'true'
+        }))""")
+        candidates = []
+        named = None
+        for index, entry in enumerate(entries):
+            try:
+                option_zone = ZoneInfo(entry['zone'])
+                option_dt = dt.astimezone(option_zone)
+            except (ZoneInfoNotFoundError, ValueError, KeyError):
+                continue
+            if entry.get('selected'):
+                current_zone = option_zone
+            item = (index, entry, option_dt)
+            if zone_name and entry['zone'].casefold() == zone_name.casefold():
+                named = item
+            if option_dt.utcoffset() == local_dt.utcoffset():
+                candidates.append(item)
+        selected = named or (candidates[0] if candidates else None)
+        if selected:
+            index, entry, selected_dt = selected
+            if not entry.get('selected'):
+                # После клика прежний выбранный пояс больше нельзя считать актуальным.
+                current_zone = None
+                options.nth(index).click(timeout=5_000)
+                page.wait_for_timeout(300)
+                if field is None or (field.input_value(timeout=2_000) or '').strip() != entry['label']:
+                    raise ValueError(f"TikTok не подтвердил выбор {entry['zone']}")
+            else:
+                page.keyboard.press('Escape')
+            _log(f"TikToks upload: выбран часовой пояс {entry['zone']} ({entry['label']}).")
+            return selected_dt
+    except Exception as exc:
+        _log(f"TikToks upload: не удалось выбрать часовой пояс компьютера: {exc}.")
+    try:
+        page.keyboard.press('Escape')
+    except Exception:
+        pass
+    if field is not None:
+        try:
+            raw = (field.input_value(timeout=2_000) or '').strip()
+        except Exception:
+            pass
+    if current_zone is not None:
+        current_dt = dt.astimezone(current_zone)
+        _log(f"TikToks upload: оставлен часовой пояс профиля {current_zone}, время {current_dt:%Y-%m-%d %H:%M}.")
+        return current_dt
+    offset = _tiktok_timezone_offset(raw)
+    if offset is not None:
+        from datetime import timezone
+        current_dt = dt.astimezone(timezone(offset))
+        _log(f"TikToks upload: оставлен часовой пояс TikTok ({raw}), время {current_dt:%Y-%m-%d %H:%M}.")
+        return current_dt
+    _log(f"TikToks upload: часовой пояс не изменён ({raw or 'не определён'}), используется локальное время компьютера {local_dt:%Y-%m-%d %H:%M}.")
+    return local_dt
 
 
 def _tiktok_month_number(title: str) -> int | None:
@@ -3663,6 +3817,30 @@ def _scheduled_picker_input(page, *, kind: str):
 def _set_tiktok_schedule_clock(page, dt: datetime) -> None:
     hour = f"{dt.hour:02d}"
     minute = f"{_snap_tiktok_schedule_minute(dt.minute):02d}"
+    new_picker = page.locator(
+        '[data-e2e="schedule_container"] .scheduled-picker '
+        '.Picker__trigger:has([data-icon="Clock"])'
+    )
+    if new_picker.count():
+        field = new_picker.first
+        field.click(timeout=8_000)
+        panel = page.locator('.TimePicker__panel:visible').first
+        panel.wait_for(state="visible", timeout=8_000)
+        columns = panel.locator('[role="listbox"]')
+        if columns.count() < 2:
+            raise TikTokReelsUploadError("Не найдены списки часов и минут TikTok.")
+        for index, value in ((0, hour), (1, minute)):
+            option = columns.nth(index).locator('[role="option"]').filter(
+                has_text=re.compile(rf'^\s*{value}\s*$')
+            ).first
+            if option.get_attribute("data-disabled") == "true" or option.get_attribute("disabled") is not None:
+                raise TikTokReelsUploadError(f"Время {hour}:{minute} недоступно в TikTok.")
+            option.click(timeout=8_000)
+            page.wait_for_timeout(150)
+        page.keyboard.press("Escape")
+        page.wait_for_timeout(150)
+        _log(f"TikToks upload: время отложки — {hour}:{minute}.")
+        return
     field = _scheduled_picker_input(page, kind="time")
     field.click(timeout=8_000)
     page.wait_for_timeout(300)
@@ -3689,6 +3867,39 @@ def _set_tiktok_schedule_clock(page, dt: datetime) -> None:
 
 
 def _set_tiktok_schedule_date(page, dt: datetime) -> None:
+    new_picker = page.locator(
+        '[data-e2e="schedule_container"] .scheduled-picker '
+        '.Picker__trigger:has([data-icon="Calendar"])'
+    )
+    if new_picker.count():
+        new_picker.first.click(timeout=8_000)
+        cal = page.locator('.DatePicker__panel:visible').first
+        cal.wait_for(state="visible", timeout=8_000)
+        for _ in range(24):
+            month_text = cal.locator('.DatePicker__titleMonth').inner_text(timeout=2_000)
+            year_text = cal.locator('.DatePicker__titleYear').inner_text(timeout=2_000)
+            month = _tiktok_month_number(month_text)
+            year_match = re.search(r'\d{4}', year_text)
+            if not month or not year_match:
+                raise TikTokReelsUploadError(f"Не удалось прочитать месяц календаря TikTok: {month_text} {year_text}.")
+            current = (int(year_match.group()), month)
+            target = (dt.year, dt.month)
+            if current == target:
+                break
+            arrows = cal.locator('.DatePicker__header .DatePicker__nav')
+            arrows.nth(1 if current < target else 0).click(timeout=5_000)
+            page.wait_for_timeout(200)
+        else:
+            raise TikTokReelsUploadError(f"Не удалось открыть {dt.month:02d}.{dt.year} в календаре TikTok.")
+        day = cal.locator('button.DatePicker__day[data-outside="false"]').filter(
+            has_text=re.compile(rf'^\s*{dt.day}\s*$')
+        ).first
+        if not day.count() or day.get_attribute('data-disabled') == 'true' or not day.is_enabled():
+            raise TikTokReelsUploadError(f"Дата {dt:%Y-%m-%d} недоступна в календаре TikTok.")
+        day.click(timeout=8_000)
+        page.wait_for_timeout(200)
+        _log(f"TikToks upload: дата отложки — {dt:%Y-%m-%d}.")
+        return
     field = _scheduled_picker_input(page, kind="date")
     field.click(timeout=8_000)
     page.wait_for_timeout(300)
@@ -3762,10 +3973,39 @@ def _apply_tiktok_schedule(page, when: datetime) -> None:
     )
     _click_post_schedule_radio(page, schedule=True)
     _allow_tiktok_schedule_storage(page)
+    dt = _tiktok_schedule_local_datetime(page, dt)
     _set_tiktok_schedule_date(page, dt)
     _set_tiktok_schedule_clock(page, dt)
-    date_value = _scheduled_picker_input(page, kind="date").input_value().strip()
-    time_value = _scheduled_picker_input(page, kind="time").input_value().strip()
+    new_date = page.locator(
+        '[data-e2e="schedule_container"] .scheduled-picker '
+        '.Picker__trigger:has([data-icon="Calendar"])'
+    )
+    if new_date.count():
+        new_date.first.click(timeout=8_000)
+        cal = page.locator('.DatePicker__panel:visible').first
+        cal.wait_for(state="visible", timeout=8_000)
+        month = _tiktok_month_number(cal.locator('.DatePicker__titleMonth').inner_text(timeout=2_000))
+        year_text = cal.locator('.DatePicker__titleYear').inner_text(timeout=2_000)
+        selected = cal.locator('button.DatePicker__day[data-outside="false"][aria-selected="true"]')
+        try:
+            year = int(re.search(r'\d{4}', year_text).group())
+            day = int(selected.first.inner_text(timeout=2_000).strip())
+            date_value = datetime(year, month or 0, day).strftime('%Y-%m-%d')
+        except (ValueError, AttributeError):
+            raise TikTokReelsUploadError("Не удалось проверить выбранную дату в календаре TikTok.")
+        finally:
+            page.keyboard.press("Escape")
+    else:
+        date_value = _scheduled_picker_input(page, kind="date").input_value().strip()
+    new_time = page.locator(
+        '[data-e2e="schedule_container"] .scheduled-picker '
+        '.Picker__trigger:has([data-icon="Clock"]) .Picker__value'
+    )
+    time_value = (
+        new_time.first.inner_text(timeout=2_000).strip()
+        if new_time.count() else
+        _scheduled_picker_input(page, kind="time").input_value().strip()
+    )
     wanted_time = f"{dt.hour:02d}:{_snap_tiktok_schedule_minute(dt.minute):02d}"
     if date_value != dt.strftime("%Y-%m-%d") or time_value != wanted_time:
         raise TikTokReelsUploadError(
@@ -3868,7 +4108,30 @@ def _apply_recommended_tiktok_music(page) -> None:
     )
 
 
-def _click_studio_post(page, *, scheduled: bool = False) -> None:
+def _confirm_post_before_checks(page) -> bool:
+    """Подтверждаем только окно публикации до окончания проверок."""
+    dialog = page.locator('[role="dialog"]:visible').filter(
+        has_text=re.compile(r'continue to post|still checking|продолжить публикац|проверка.*не заверш', re.I)
+    ).first
+    try:
+        dialog.wait_for(state="visible", timeout=3_000)
+    except Exception:
+        return False
+    button = dialog.get_by_role(
+        'button', name=re.compile(r'^(?:post now|опубликовать сейчас|опубликовать)$', re.I)
+    ).first
+    try:
+        button.click(timeout=5_000)
+        dialog.wait_for(state="hidden", timeout=10_000)
+    except Exception as exc:
+        raise TikTokReelsUploadError(
+            f"Не удалось подтвердить публикацию до окончания проверок TikTok: {exc}"
+        ) from exc
+    _log("TikToks upload: подтверждена публикация до завершения проверок (Post now).")
+    return True
+
+
+def _click_studio_post(page, *, scheduled: bool = False, publish_before_checks: bool = False) -> None:
     name_re = _SCHEDULE_BTN_RE if scheduled else _POST_BTN_RE
     action = "«Запланировать»" if scheduled else "«Опубликовать»"
     deadline = time.monotonic() + 180.0
@@ -3924,6 +4187,10 @@ def _click_studio_post(page, *, scheduled: bool = False) -> None:
             clicks += 1
             _log("TikToks upload: нажали " + action + ".")
             page.wait_for_timeout(800)
+            if publish_before_checks and _confirm_post_before_checks(page):
+                return
+        except TikTokReelsUploadError:
+            raise
         except Exception:
             page.wait_for_timeout(250)
     if clicks >= 1:
@@ -4128,6 +4395,7 @@ def run_tiktok_reels_upload(
     on_each_done=None,
     warmup_minutes: int = 0,
     recommend_music: bool = False,
+    publish_before_checks: bool = False,
 ) -> dict[str, Any]:
     """
     Главная → Upload в сайдбаре → Studio → файл → описание → Post →
@@ -4269,7 +4537,10 @@ def run_tiktok_reels_upload(
                 "публикуем после ожидания."
             )
         _wait_studio_file_uploaded(page)
-        _wait_copyright_checks_done(page)
+        if publish_before_checks:
+            _log("TikToks upload: публикация до завершения проверок включена.")
+        else:
+            _wait_copyright_checks_done(page)
         if caption and caption_ok and (
             not _verify_or_refill_caption(page, caption, video_stem=video_stem)
             or not _caption_remains_correct(page, caption, video_stem=video_stem)
@@ -4278,7 +4549,10 @@ def run_tiktok_reels_upload(
                 "TikToks upload: описание после проверки не подтвердилось — "
                 "публикуем как есть."
             )
-        _click_studio_post(page, scheduled=job_at is not None)
+        _click_studio_post(
+            page, scheduled=job_at is not None,
+            publish_before_checks=publish_before_checks,
+        )
         candidates = _collect_recent_tiktok_posts(
             page,
             limit=max(_RECENT_TIKTOK_POSTS, int(top_reels_scan or 1)),

@@ -7111,10 +7111,13 @@ def _studio_try_notify_stats_server(
         if ok:
             _log(f"Studio: stats_server — уведомление отправлено (videoId={vid}).")
         else:
+            detail = (getattr(ok, "detail", "") or "").strip()
+            extra = f" — {detail}" if detail else ""
             _log(
-                f"Studio: stats_server — сервер не принял уведомление (videoId={vid})."
+                "Studio: stats_server — сервер не принял уведомление "
+                f"(videoId={vid}){extra}."
             )
-        return ok
+        return bool(ok)
     except Exception as e:
         _log(f"Studio: stats_server — ошибка уведомления: {e!r}")
         return False

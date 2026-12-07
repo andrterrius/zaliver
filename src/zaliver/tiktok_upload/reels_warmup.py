@@ -6,7 +6,7 @@ import random
 import re
 import time
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, urlparse
 
 from zaliver.tiktok_upload.tiktok_availability import (
     verify_tiktok_home_available,
@@ -61,11 +61,42 @@ def _roll(prob_pct: float) -> bool:
     return random.random() * 100.0 < p
 
 
-def _click_foryou_nav_if_present(page) -> None:
+def _safe_page_url(page) -> str:
+    try:
+        return (getattr(page, "url", None) or "").strip()
+    except Exception:
+        return ""
+
+
+def _is_tiktok_explore_url(url: str) -> bool:
+    try:
+        path = urlparse(url).path.lower().rstrip("/")
+    except Exception:
+        return False
+    return path == "/explore"
+
+
+def _feed_is_visible(page, timeout_ms: int) -> bool:
+    try:
+        page.wait_for_selector(
+            _FEED_READY_SEL, timeout=timeout_ms, state="visible"
+        )
+        return True
+    except Exception:
+        return False
+
+
+def _click_foryou_nav_if_present(page) -> bool:
     """For You / Рекомендации — сначала нижняя кнопка ленты, затем сайдбар."""
     for_you_label = re.compile(
         r"^\s*(for you|рекомендации|для вас)\s*$", re.I
     )
+    try:
+        page.locator('a[data-e2e="nav-foryou"]').first.wait_for(
+            state="visible", timeout=8_000
+        )
+    except Exception:
+        pass
     tux_label = page.locator(".TUXButton-label").filter(has_text=for_you_label)
     locators = (
         tux_label.locator("xpath=ancestor::button[1]"),
@@ -83,39 +114,65 @@ def _click_foryou_nav_if_present(page) -> None:
             if int(loc.count()) <= 0:
                 continue
             target = loc.first
-            if not target.is_visible(timeout=400):
+            if not target.is_visible(timeout=1_000):
                 continue
             target.click(timeout=4_000)
             _log("TikTok: открыли ленту Рекомендации / For You.")
             page.wait_for_timeout(600)
-            return
+            return True
         except Exception:
             continue
+    _log("TikTok: пункт For You в меню не нажался.")
+    return False
+
+
+def _open_foryou_by_address(page) -> None:
+    """Корень часто редиректит на /explore — это запасной заход по адресу."""
+    _log(
+        "TikTok: лента For You не видна — "
+        "переходим на https://www.tiktok.com/ по адресу."
+    )
+    _navigate_page_to(page, TIKTOK_URL, label="For You")
+    try:
+        page.wait_for_timeout(1_200)
+    except Exception:
+        time.sleep(1.2)
 
 
 def _ensure_reels_feed(page) -> None:
     """Оставить / открыть главную ленту For You."""
-    cur = ""
-    try:
-        cur = (page.url or "").strip()
-    except Exception:
-        cur = ""
+    cur = _safe_page_url(page)
     low = cur.lower()
-    if "tiktok.com" in low and "/search" not in low and "/video/" not in low:
-        _log(f"TikTok: уже на сайте, URL={cur!r}")
-    else:
+    on_site = (
+        "tiktok.com" in low and "/search" not in low and "/video/" not in low
+    )
+    if not on_site:
         _navigate_page_to(page, TIKTOK_URL, label="For You")
-        page.wait_for_timeout(1_500)
+        page.wait_for_timeout(1_200)
+    elif _is_tiktok_explore_url(cur):
+        _log(f"TikTok: открыт Explore, не лента For You (URL={cur!r}).")
+    else:
+        _log(f"TikTok: уже на сайте, URL={cur!r}")
     select_tiktok_personalized_ads_if_present(page)
+    if not _feed_is_visible(page, 2_000):
+        _click_foryou_nav_if_present(page)
+    if _feed_is_visible(page, 12_000):
+        return
+
+    _open_foryou_by_address(page)
+    select_tiktok_personalized_ads_if_present(page)
+    if _is_tiktok_explore_url(_safe_page_url(page)):
+        _log("TikTok: адрес снова открыл Explore — нажимаем For You в меню.")
     _click_foryou_nav_if_present(page)
-    try:
-        page.wait_for_selector(_FEED_READY_SEL, timeout=45_000)
-    except Exception as e:
-        _log(f"TikTok: лента For You не прогрузилась: {type(e).__name__}: {e!r}")
-        raise RuntimeError(
-            "Не удалось открыть ленту TikTok For You "
-            f"(URL={(getattr(page, 'url', None) or '')!r})."
-        ) from e
+    if _feed_is_visible(page, 20_000):
+        return
+
+    cur = _safe_page_url(page)
+    _log(f"TikTok: лента For You не прогрузилась, URL={cur!r}")
+    raise RuntimeError(
+        "Не удалось открыть ленту TikTok For You "
+        f"(URL={cur!r})."
+    )
 
 
 def _try_unmute_or_play(page) -> None:
@@ -661,6 +718,10 @@ def _advance_to_next_reel(page, *, prev_src: str, sideways: bool = False) -> boo
     except Exception:
         pass
 
+    # Свайп уже мог уйти, а новый src появляется с задержкой.
+    if _changed(timeout_ms=8_000):
+        return True
+
     _log("TikTok: не удалось перейти к следующему видео.")
     return False
 
@@ -923,7 +984,19 @@ def warmup_recommendations_for_duration(page, seconds: float) -> None:
         if time.monotonic() >= deadline:
             break
         if not _advance_to_next_reel(page, prev_src=previous):
-            raise RuntimeError("Прогрев TikTok остановился: не удалось переключить рекомендацию.")
+            _log(
+                "TikTok: следующее видео не сменилось — "
+                "ждём и пробуем переключить ещё раз."
+            )
+            try:
+                page.wait_for_timeout(8_000)
+            except Exception:
+                time.sleep(8)
+            if _advance_to_next_reel(page, prev_src=previous):
+                continue
+            raise RuntimeError(
+                "Прогрев TikTok остановился: не удалось переключить рекомендацию."
+            )
     _log(f"TikTok: прогрев перед заливом завершён, просмотрено роликов: {watched}.")
 
 

@@ -20,6 +20,19 @@ PLATFORM_TIKTOK = "tiktok"
 _LOG = logging.getLogger(__name__)
 
 
+class NotifyResult:
+    """Результат POST на stats_server. В логе залива нужен и отказ, и его текст."""
+
+    __slots__ = ("ok", "detail")
+
+    def __init__(self, ok: bool, detail: str = "") -> None:
+        self.ok = bool(ok)
+        self.detail = (detail or "").strip()
+
+    def __bool__(self) -> bool:
+        return self.ok
+
+
 def _normalize_platform(value: str | None) -> str:
     v = (value or "").strip().lower()
     if v == PLATFORM_INSTAGRAM:
@@ -38,7 +51,7 @@ def notify_uploaded_video(
     platform: str = PLATFORM_YOUTUBE,
     timeout_s: float = 25.0,
     verify_youtube: bool = False,
-) -> bool:
+) -> NotifyResult:
     """
     POST JSON ``{ "username", "video_id", "profile_id", "platform", "scheduled"? }``
     на stats_server.
@@ -47,13 +60,14 @@ def notify_uploaded_video(
     ``scheduled`` — unix-время отложенной публикации (только для schedule).
     ``verify_youtube`` — oEmbed на сервере; для залива из Studio выкл.:
     ролик только что опубликован, oEmbed часто 404 → 422.
-    Не бросает исключения наружу (ошибки только в лог).
+    Не бросает исключения наружу. При отказе ``detail`` содержит код и тело
+    ответа либо текст сетевой ошибки — его пишут в лог залива.
     """
     vid = (video_id or "").strip()
     user = (username or "").strip()
     plat = _normalize_platform(platform)
     if not vid or not user:
-        return False
+        return NotifyResult(False, "пустые video_id или username")
     url = STATS_SERVER_BASE_URL.rstrip("/") + STATS_SERVER_UPLOADED_VIDEO_PATH
     payload: dict[str, Any] = {
         "username": user,
@@ -82,7 +96,7 @@ def notify_uploaded_video(
                     (profile_id or "").strip(),
                     scheduled,
                 )
-                return True
+                return NotifyResult(True)
             retryable = last_code in (422, 502, 503, 504)
             if retryable and attempt < attempts:
                 _LOG.warning(
@@ -95,15 +109,14 @@ def notify_uploaded_video(
                 time.sleep(1.5 * attempt)
                 continue
             break
-        _LOG.warning(
-            "stats_server notify bad status %s: %s",
-            last_code,
-            last_body,
-        )
-        return False
+        detail = f"status {last_code}: {last_body}".strip()
+        _LOG.warning("stats_server notify bad status %s: %s", last_code, last_body)
+        return NotifyResult(False, detail)
     except requests.RequestException as e:
+        detail = f"{type(e).__name__}: {e}"
         _LOG.warning("stats_server notify request failed: %s", e)
-        return False
+        return NotifyResult(False, detail)
     except Exception as e:
+        detail = f"{type(e).__name__}: {e}"
         _LOG.warning("stats_server notify failed: %s", e)
-        return False
+        return NotifyResult(False, detail)

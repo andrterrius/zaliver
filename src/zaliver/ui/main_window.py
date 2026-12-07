@@ -13677,8 +13677,11 @@ class MainWindow(QWidget):
                                     f"[stats_server] уведомление отправлено: videoId={vid}"
                                 )
                             else:
+                                detail = (getattr(ok, "detail", "") or "").strip()
+                                extra = f" — {detail}" if detail else ""
                                 self._ui_log_line.emit(
-                                    f"[stats_server] сервер не принял уведомление: videoId={vid}"
+                                    "[stats_server] сервер не принял уведомление: "
+                                    f"videoId={vid}{extra}"
                                 )
                         except Exception:
                             pass

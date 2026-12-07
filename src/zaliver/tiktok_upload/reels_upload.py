@@ -3355,9 +3355,157 @@ def _dismiss_content_restriction_modal(page) -> bool:
         return False
 
 
+def _click_button_by_label(root, label_re: re.Pattern[str]) -> bool:
+    """Кнопка по доступному имени или видимому тексту. Клик в DOM, не по координатам."""
+
+    def _press(btn) -> bool:
+        try:
+            if not btn.is_visible(timeout=0):
+                return False
+        except Exception:
+            return False
+        try:
+            _dom_click(btn)
+            return True
+        except Exception:
+            try:
+                btn.click(timeout=3_000, force=True)
+                return True
+            except Exception:
+                return False
+
+    try:
+        named = root.get_by_role("button", name=label_re)
+        named_n = int(named.count())
+    except Exception:
+        named_n = 0
+        named = None
+    if named is not None:
+        for i in range(min(named_n, 4)):
+            if _press(named.nth(i)):
+                return True
+    try:
+        raw = root.locator("button")
+        raw_n = int(raw.count())
+    except Exception:
+        return False
+    for i in range(min(raw_n, 6)):
+        btn = raw.nth(i)
+        try:
+            text = (btn.inner_text(timeout=250) or "").strip()
+        except Exception:
+            continue
+        if label_re.search(text) and _press(btn):
+            return True
+    return False
+
+
+def _accept_prompt(
+    page,
+    title_re: re.Pattern[str],
+    button_re: re.Pattern[str],
+    *,
+    before_click=None,
+) -> bool:
+    """Согласиться с видимой модалкой, в тексте которой есть title_re."""
+    scopes = (
+        page.locator('[role="dialog"]'),
+        page.locator(".TUXModal.common-modal, .common-modal-confirm-modal"),
+    )
+    for scope in scopes:
+        try:
+            n = int(scope.count())
+        except Exception:
+            n = 0
+        for i in range(min(n, 4)):
+            box = scope.nth(i)
+            try:
+                if not box.is_visible(timeout=0):
+                    continue
+            except Exception:
+                continue
+            try:
+                text = box.inner_text(timeout=400) or ""
+            except Exception:
+                continue
+            if not title_re.search(text):
+                continue
+            if before_click is not None:
+                try:
+                    before_click(box)
+                except Exception:
+                    pass
+            if not _click_button_by_label(box, button_re):
+                continue
+            try:
+                page.wait_for_timeout(200)
+            except Exception:
+                time.sleep(0.2)
+            return True
+    return False
+
+
+def _ensure_content_check_boxes_on(box) -> None:
+    """В окне automatic content checks галочки уже включены — не снимаем их."""
+    try:
+        boxes = box.locator('input[type="checkbox"]')
+        n = int(boxes.count())
+    except Exception:
+        return
+    for i in range(min(n, 4)):
+        cb = boxes.nth(i)
+        try:
+            if cb.is_checked():
+                continue
+            cb.evaluate(
+                """(el) => {
+                    const label = el.closest('label');
+                    (label || el).click();
+                }"""
+            )
+        except Exception:
+            continue
+
+
+def _dismiss_editor_tooltips(page) -> bool:
+    """Got it: «New editing features added» и «Phone mode»."""
+    closed = False
+    try:
+        tips = page.locator(".tutorial-tooltip, .editor-guide-tooltip")
+        n = int(tips.count())
+    except Exception:
+        n = 0
+    for i in range(min(n, 4)):
+        box = tips.nth(i)
+        try:
+            if not box.is_visible(timeout=0):
+                continue
+        except Exception:
+            continue
+        if not _click_button_by_label(box, _GOT_IT_BTN_RE):
+            continue
+        closed = True
+        _log("TikToks upload: закрыли подсказку редактора (Got it).")
+        try:
+            page.wait_for_timeout(200)
+        except Exception:
+            time.sleep(0.2)
+    return closed
+
+
 def _dismiss_studio_modals(page) -> None:
-    """Turn on (проверки контента) и Got it (обучение Studio)."""
+    """Turn on, Allow (отложка), Got it (обучение Studio и редактор)."""
     _dismiss_content_restriction_modal(page)
+    if _accept_prompt(
+        page,
+        re.compile(
+            r"automatic content checks|автоматическ\w*\s+проверк",
+            re.I,
+        ),
+        _TURN_ON_BTN_RE,
+        before_click=_ensure_content_check_boxes_on,
+    ):
+        _log("TikToks upload: включили автоматические проверки контента (Turn on).")
     try:
         dlg = page.locator('[role="dialog"]')
         n = int(dlg.count())
@@ -3366,29 +3514,39 @@ def _dismiss_studio_modals(page) -> None:
     for i in range(min(n, 4)):
         try:
             box = dlg.nth(i)
-            turn = box.get_by_role("button", name=_TURN_ON_BTN_RE)
-            if int(turn.count()) > 0:
-                _dom_click(turn.first)
-                _log("TikToks upload: в модалке нажали Turn on.")
-                page.wait_for_timeout(200)
+            if not box.is_visible(timeout=0):
                 continue
-            got = box.get_by_role("button", name=_GOT_IT_BTN_RE)
-            if int(got.count()) > 0:
-                _dom_click(got.first)
-                _log("TikToks upload: закрыли обучение (Got it).")
-                page.wait_for_timeout(200)
         except Exception:
             continue
-    try:
-        tips = page.locator(".tutorial-tooltip").get_by_role(
-            "button", name=_GOT_IT_BTN_RE
-        )
-        if int(tips.count()) > 0:
-            _dom_click(tips.first)
-            _log("TikToks upload: закрыли tutorial (Got it).")
-            page.wait_for_timeout(200)
-    except Exception:
-        pass
+        try:
+            text = box.inner_text(timeout=300) or ""
+        except Exception:
+            text = ""
+        if re.search(r"content check|проверк", text, re.I):
+            _ensure_content_check_boxes_on(box)
+        if _click_button_by_label(box, _TURN_ON_BTN_RE):
+            _log("TikToks upload: в модалке нажали Turn on.")
+            try:
+                page.wait_for_timeout(200)
+            except Exception:
+                time.sleep(0.2)
+            continue
+        if _click_button_by_label(box, _GOT_IT_BTN_RE):
+            _log("TikToks upload: закрыли обучение (Got it).")
+            try:
+                page.wait_for_timeout(200)
+            except Exception:
+                time.sleep(0.2)
+    if _accept_prompt(
+        page,
+        re.compile(
+            r"saved for scheduled posting|отложенн\w*\s+публикац|scheduled posting",
+            re.I,
+        ),
+        _ALLOW_SCHEDULE_RE,
+    ):
+        _log("TikToks upload: разрешили сохранение видео для отложки.")
+    _dismiss_editor_tooltips(page)
     _dismiss_info_dialogs(page)
 
 
@@ -3773,12 +3931,7 @@ def _allow_tiktok_schedule_storage(page) -> None:
                 continue
             if not re.search(r"отложенн|schedul", text, re.I):
                 continue
-            btn = box.get_by_role("button", name=_ALLOW_SCHEDULE_RE)
-            try:
-                if int(btn.count()) <= 0:
-                    continue
-                btn.first.click(timeout=8_000)
-            except Exception:
+            if not _click_button_by_label(box, _ALLOW_SCHEDULE_RE):
                 continue
             _log("TikToks upload: разрешили сохранение видео для отложки.")
             page.wait_for_timeout(400)
@@ -4016,6 +4169,7 @@ def _apply_tiktok_schedule(page, when: datetime) -> None:
 
 def _apply_recommended_tiktok_music(page) -> None:
     """Sounds → случайный трек из первых пяти рекомендаций → Save."""
+    _dismiss_studio_modals(page)
     _log("TikToks upload: открываем Sounds…")
     sounds = page.locator('button[data-button-name="sounds"]').first
     try:
@@ -4024,10 +4178,12 @@ def _apply_recommended_tiktok_music(page) -> None:
         raise TikTokReelsUploadError(
             f"Не удалось открыть Sounds: {exc}"
         ) from exc
+    _dismiss_studio_modals(page)
     items = page.locator(".MusicPanelMusicItem__wrap")
     deadline = time.monotonic() + 20.0
     available = 0
     while time.monotonic() < deadline:
+        _dismiss_studio_modals(page)
         try:
             available = int(items.count())
         except Exception:
@@ -4052,6 +4208,7 @@ def _apply_recommended_tiktok_music(page) -> None:
     except Exception:
         title = ""
     _log(f"TikToks upload: музыка из рекомендаций #{pick + 1} {title!r}.")
+    _dismiss_studio_modals(page)
     tracks = page.locator('[data-mov-timeline-el-type="track"]')
     try:
         before = int(tracks.count())
@@ -4068,6 +4225,7 @@ def _apply_recommended_tiktok_music(page) -> None:
     deadline = time.monotonic() + 15.0
     appeared = False
     while time.monotonic() < deadline:
+        _dismiss_studio_modals(page)
         try:
             if int(tracks.count()) > before:
                 appeared = True
@@ -4079,6 +4237,7 @@ def _apply_recommended_tiktok_music(page) -> None:
         raise TikTokReelsUploadError(
             "Трек не появился на звуковой дорожке."
         )
+    _dismiss_studio_modals(page)
     save = page.locator(
         ".clip-forge-editor-header-right button.Button__root--type-primary"
     ).first
@@ -4090,6 +4249,7 @@ def _apply_recommended_tiktok_music(page) -> None:
         ) from exc
     deadline = time.monotonic() + 20.0
     while time.monotonic() < deadline:
+        _dismiss_studio_modals(page)
         try:
             editor = page.locator(".clip-forge-editor-container")
             editor_open = int(editor.count()) > 0 and editor.first.is_visible()

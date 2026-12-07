@@ -21,6 +21,42 @@ def test_upload_warmup_watches_recommendations_until_deadline(monkeypatch):
     assert all(not item["watch_full"] for item in watched)
 
 
+def test_warmup_retries_once_when_next_reel_does_not_change(monkeypatch):
+    now = [0.0]
+    monkeypatch.setattr(warmup.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(warmup, "_ensure_reels_feed", lambda page: None)
+    monkeypatch.setattr(warmup, "_current_video_src", lambda page: "video")
+
+    def watch(page, **kwargs):
+        now[0] += 5.0
+
+    monkeypatch.setattr(warmup, "_watch_current_reel", watch)
+    calls = {"n": 0}
+
+    def advance(page, **kwargs):
+        calls["n"] += 1
+        return calls["n"] >= 2
+
+    monkeypatch.setattr(warmup, "_advance_to_next_reel", advance)
+    warmup.warmup_recommendations_for_duration(MagicMock(), 12)
+    assert calls["n"] >= 2
+
+
+def test_warmup_stops_after_second_failed_switch(monkeypatch):
+    now = [0.0]
+    monkeypatch.setattr(warmup.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(warmup, "_ensure_reels_feed", lambda page: None)
+    monkeypatch.setattr(warmup, "_current_video_src", lambda page: "video")
+
+    def watch(page, **kwargs):
+        now[0] += 1.0
+
+    monkeypatch.setattr(warmup, "_watch_current_reel", watch)
+    monkeypatch.setattr(warmup, "_advance_to_next_reel", lambda page, **kwargs: False)
+    with pytest.raises(RuntimeError, match="не удалось переключить рекомендацию"):
+        warmup.warmup_recommendations_for_duration(MagicMock(), 30)
+
+
 def test_advance_uses_next_button_and_requires_change():
     page = MagicMock()
     page.locator.return_value.first.is_disabled.return_value = False
@@ -65,6 +101,43 @@ def test_search_advance_falls_back_to_keyboard_when_button_missing():
     ):
         assert warmup._advance_to_next_reel(page, prev_src='video', sideways=True)
     page.keyboard.press.assert_called_once_with('ArrowRight')
+
+
+def test_explore_without_feed_opens_tiktok_home_by_address():
+    page = MagicMock()
+    page.url = "https://www.tiktok.com/explore"
+    navigated = []
+
+    def go(page, url, **kwargs):
+        navigated.append(url)
+        page.url = "https://www.tiktok.com/explore"
+
+    with patch.object(warmup, "_navigate_page_to", go), patch.object(
+        warmup, "select_tiktok_personalized_ads_if_present"
+    ), patch.object(warmup, "_click_foryou_nav_if_present", return_value=True), patch.object(
+        warmup, "_feed_is_visible", return_value=False
+    ):
+        with pytest.raises(RuntimeError, match="For You"):
+            warmup._ensure_reels_feed(page)
+    assert navigated == [warmup.TIKTOK_URL]
+
+
+def test_explore_feed_ready_after_address_navigation():
+    page = MagicMock()
+    page.url = "https://www.tiktok.com/explore"
+    seen = {"n": 0}
+
+    def visible(page, timeout_ms):
+        seen["n"] += 1
+        return seen["n"] >= 3
+
+    with patch.object(warmup, "_navigate_page_to") as go, patch.object(
+        warmup, "select_tiktok_personalized_ads_if_present"
+    ), patch.object(warmup, "_click_foryou_nav_if_present", return_value=True), patch.object(
+        warmup, "_feed_is_visible", side_effect=visible
+    ):
+        warmup._ensure_reels_feed(page)
+    go.assert_called_once_with(page, warmup.TIKTOK_URL, label="For You")
 
 
 def test_search_advance_rejects_unchanged_post():

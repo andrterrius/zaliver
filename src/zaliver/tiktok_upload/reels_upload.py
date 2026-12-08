@@ -4379,39 +4379,202 @@ def _video_id_from_tiktok_url(url: str) -> str:
     return _video_id_from_reel_url(url)
 
 
+_WARMUP_ONCE_GUARD = threading.Lock()
+_WARMUP_ONCE_DONE: set[str] = set()
+
+
+def reset_tiktok_upload_warmup_session() -> None:
+    """Новая сессия залива: прогрев «один раз на профиль» начинается заново."""
+    with _WARMUP_ONCE_GUARD:
+        _WARMUP_ONCE_DONE.clear()
+
+
+def _claim_profile_warmup_once(profile_id: str | None, *, job_index: int) -> bool:
+    """True только для первого видео профиля в текущей сессии залива."""
+    key = (profile_id or "").strip()
+    if not key:
+        return job_index == 0
+    with _WARMUP_ONCE_GUARD:
+        if key in _WARMUP_ONCE_DONE:
+            return False
+        _WARMUP_ONCE_DONE.add(key)
+        return True
+
+
 _RECENT_TIKTOK_POSTS = 10
 _STUDIO_CONTENT_URL = "https://www.tiktok.com/tiktokstudio/content"
-_RECENT_POST_HREFS_JS = """(limit) => {
-  const root = document.querySelector('[data-tt="components_PostPage_FlexColumn"]')
-    || document.querySelector('[data-tt="components_PostTable_Container"]');
-  if (!root) return [];
-  const anchors = Array.from(root.querySelectorAll(
-    'a[data-tt="components_PostInfoCell_a"][href*="/video/"]'
-  ));
-  const out = [];
-  const seen = new Set();
-  for (const a of anchors) {
-    const href = String(a.getAttribute('href') || '');
-    if (!/\\/video\\/\\d{6,}/.test(href) || seen.has(href)) continue;
-    seen.add(href);
-    out.push(href);
-    if (out.length >= limit) break;
+# Нельзя брать только первый PostPage/PostTable: у Studio часто есть пустая
+# копия списка раньше видимой, а новая строка (в т.ч. Content under review)
+# лежит во второй. Ссылки ещё и могут быть во фрейме, не в корневом документе.
+_RECENT_POST_HREFS_JS = r"""(limit) => {
+  const maxN = Math.max(1, Number(limit) || 10);
+  const idRe = /\/video\/(\d{6,})/;
+  const rowSel = '[data-tt*="PostInfoCell_FlexRow"], [data-tt*="VideoCover_index_VideoCoverContainer"], [data-tt="components_PostInfoCell_a"]';
+
+  const inPosts = (el) => {
+    const tt = String((el && el.getAttribute && el.getAttribute('data-tt')) || '');
+    if (tt.indexOf('PostInfoCell') !== -1 || tt.indexOf('VideoCover') !== -1) return true;
+    try {
+      return !!el.closest('[data-tt*="PostTable"], [data-tt*="PostPage"], [data-tt*="PostInfoCell"]');
+    } catch (e) {
+      return false;
+    }
+  };
+  const inView = (el) => {
+    try {
+      const r = el.getBoundingClientRect();
+      if (!r || r.width < 1 || r.height < 1) return false;
+      if (r.bottom <= 0 || r.top >= window.innerHeight) return false;
+      if (r.right <= 0 || r.left >= window.innerWidth) return false;
+      const st = window.getComputedStyle(el);
+      return !!st && st.display !== 'none' && st.visibility !== 'hidden';
+    } catch (e) {
+      return false;
+    }
+  };
+  const hrefOf = (el) => {
+    if (!el) return '';
+    const own = String((el.getAttribute && el.getAttribute('href')) || '');
+    if (idRe.test(own)) return own;
+    try {
+      const abs = String(el.href || '');
+      if (idRe.test(abs)) return abs;
+    } catch (e) {}
+    const nested = el.querySelector ? el.querySelector('a[href*="/video/"]') : null;
+    if (nested && nested !== el) return hrefOf(nested);
+    return own || '';
+  };
+  const harvest = (root, out) => {
+    if (!root || !root.querySelectorAll) return;
+    root.querySelectorAll('a[href*="/video/"], [data-tt="components_PostInfoCell_a"]').forEach((el) => {
+      if (inPosts(el)) out.push(el);
+    });
+    let nodes = [];
+    try { nodes = root.querySelectorAll('*'); } catch (e) { nodes = []; }
+    for (let i = 0; i < nodes.length; i++) {
+      if (nodes[i].shadowRoot) harvest(nodes[i].shadowRoot, out);
+    }
+  };
+
+  const anchors = [];
+  document.querySelectorAll('a[href*="/video/"], [data-tt="components_PostInfoCell_a"]').forEach((el) => {
+    if (inPosts(el)) anchors.push(el);
+  });
+  if (!anchors.length) {
+    let nodes = [];
+    try { nodes = document.querySelectorAll('*'); } catch (e) { nodes = []; }
+    for (let i = 0; i < nodes.length; i++) {
+      if (nodes[i].shadowRoot) harvest(nodes[i].shadowRoot, anchors);
+    }
   }
-  return out;
+  const take = (keep) => {
+    const mapped = [];
+    const seen = new Set();
+    for (const el of anchors) {
+      const href = hrefOf(el);
+      const m = href.match(idRe);
+      if (!m || seen.has(m[1])) continue;
+      if (keep && !keep(el)) continue;
+      seen.add(m[1]);
+      let top = 0;
+      let left = 0;
+      try {
+        const r = el.getBoundingClientRect();
+        top = r.top;
+        left = r.left;
+      } catch (e) {}
+      mapped.push({ href, top, left });
+    }
+    mapped.sort((a, b) => (a.top - b.top) || (a.left - b.left));
+    return mapped;
+  };
+
+  let mapped = take(inView);
+  if (!mapped.length) mapped = take(null);
+  let rows = 0;
+  try { rows = document.querySelectorAll(rowSel).length; } catch (e) { rows = 0; }
+  return { hrefs: mapped.slice(0, maxN).map((x) => x.href), rows };
 }"""
+_POSTS_TABLE_PRESENT_JS = """() => !!document.querySelector(
+  '[data-tt="components_PostPage_FlexColumn"], [data-tt="components_PostTable_Container"], [data-tt="components_PostInfoCell_a"]'
+)"""
+
+
+def _iter_eval_targets(page):
+    """Главный фрейм, затем остальные. Один и тот же объект не повторяем."""
+    out = []
+    seen: set[int] = set()
+
+    def _add(tgt) -> None:
+        if tgt is None:
+            return
+        key = id(tgt)
+        if key in seen:
+            return
+        seen.add(key)
+        out.append(tgt)
+
+    try:
+        main = page.main_frame
+        _add(main() if callable(main) else main)
+    except Exception:
+        pass
+    try:
+        frames = page.frames
+        frames_iter = frames() if callable(frames) else frames
+        for fr in frames_iter:
+            _add(fr)
+    except Exception:
+        pass
+    if not out:
+        _add(page)
+    return out
+
+
+def _snapshot_from_eval(raw) -> tuple[list[str], int]:
+    rows = 0
+    hrefs: list[str] = []
+    raw_hrefs = raw
+    if isinstance(raw, dict):
+        try:
+            rows = int(raw.get("rows") or 0)
+        except (TypeError, ValueError):
+            rows = 0
+        raw_hrefs = raw.get("hrefs") or []
+    if isinstance(raw_hrefs, list):
+        for href in raw_hrefs:
+            key = str(href or "").strip()
+            if key:
+                hrefs.append(key)
+    return hrefs, rows
+
+
+def _read_recent_post_snapshot(page, limit: int) -> tuple[list[str], int, str]:
+    """Ссылки сверху вниз, число строк, первая ошибка чтения."""
+    rows = 0
+    err = ""
+    for tgt in _iter_eval_targets(page):
+        try:
+            raw = tgt.evaluate(_RECENT_POST_HREFS_JS, limit)
+        except Exception as e:
+            if not err:
+                err = repr(e)
+            continue
+        hrefs, got_rows = _snapshot_from_eval(raw)
+        rows = max(rows, got_rows)
+        if hrefs:
+            return hrefs, rows, ""
+    return [], rows, err
 
 
 def _posts_table_present(page) -> bool:
-    try:
-        return bool(
-            page.evaluate(
-                """() => !!document.querySelector(
-                  '[data-tt="components_PostPage_FlexColumn"], [data-tt="components_PostTable_Container"]'
-                )"""
-            )
-        )
-    except Exception:
-        return False
+    for tgt in _iter_eval_targets(page):
+        try:
+            if tgt.evaluate(_POSTS_TABLE_PRESENT_JS):
+                return True
+        except Exception:
+            continue
+    return False
 
 
 def _open_studio_posts(page, *, keep_in_background: bool = False) -> None:
@@ -4429,25 +4592,30 @@ def _open_studio_posts(page, *, keep_in_background: bool = False) -> None:
 
 
 def _scroll_posts_for_more(page) -> None:
-    try:
-        page.evaluate(
-            """() => {
-              const box = document.querySelector('[data-tt="components_PostTable_FlexColumn"]')
-                || document.querySelector('[data-tt="components_PostPage_FlexColumn"]');
-              if (!box) return;
-              let node = box;
-              for (let i = 0; i < 6 && node; i++) {
-                if (node.scrollHeight > node.clientHeight + 20) {
-                  node.scrollTop += Math.max(300, node.clientHeight * 0.8);
-                  return;
-                }
-                node = node.parentElement;
-              }
-              window.scrollBy(0, 500);
-            }"""
-        )
-    except Exception:
-        pass
+    js = """() => {
+      const boxes = document.querySelectorAll(
+        '[data-tt="components_PostTable_FlexColumn"], [data-tt="components_PostPage_FlexColumn"]'
+      );
+      for (const box of boxes) {
+        let node = box;
+        for (let i = 0; i < 6 && node; i++) {
+          if (node.scrollHeight > node.clientHeight + 20) {
+            const r = node.getBoundingClientRect();
+            if (r.width > 0 && r.height > 0) {
+              node.scrollTop += Math.max(300, node.clientHeight * 0.8);
+              return;
+            }
+          }
+          node = node.parentElement;
+        }
+      }
+      window.scrollBy(0, 500);
+    }"""
+    for tgt in _iter_eval_targets(page):
+        try:
+            tgt.evaluate(js)
+        except Exception:
+            continue
 
 
 def _collect_recent_tiktok_posts(
@@ -4462,6 +4630,9 @@ def _collect_recent_tiktok_posts(
     deadline = time.monotonic() + max(20.0, float(timeout_s))
     last_log = 0.0
     opened_posts = False
+    logged_read_err = False
+    no_href_since: float | None = None
+    reloads = 0
     _log(
         "TikToks upload: после публикации берём последние "
         f"{limit} ссылок сверху вниз для сверки с базой."
@@ -4479,18 +4650,17 @@ def _collect_recent_tiktok_posts(
             continue
         ordered: list[str] = []
         seen_href: set[str] = set()
+        rows = 0
+        read_err = ""
         for _ in range(8):
-            try:
-                raw = page.evaluate(_RECENT_POST_HREFS_JS, limit)
-            except Exception:
-                raw = []
-            if isinstance(raw, list):
-                for href in raw:
-                    key = str(href or "").strip()
-                    if not key or key in seen_href:
-                        continue
-                    seen_href.add(key)
-                    ordered.append(key)
+            hrefs, got_rows, read_err = _read_recent_post_snapshot(page, limit)
+            rows = max(rows, got_rows)
+            for href in hrefs:
+                key = str(href or "").strip()
+                if not key or key in seen_href:
+                    continue
+                seen_href.add(key)
+                ordered.append(key)
             if len(ordered) >= limit:
                 break
             _scroll_posts_for_more(page)
@@ -4498,21 +4668,19 @@ def _collect_recent_tiktok_posts(
                 page.wait_for_timeout(250)
             except Exception:
                 time.sleep(0.25)
-        raw = ordered
         found: list[dict[str, str]] = []
-        if isinstance(raw, list):
-            seen: set[str] = set()
-            for href in raw:
-                url = _normalize_tiktok_video_url(
-                    _absolute_tiktok_url(str(href or ""))
-                )
-                vid = _video_id_from_tiktok_url(url)
-                if not vid or url in seen:
-                    continue
-                seen.add(url)
-                found.append({"video_id": vid, "url": url})
-                if len(found) >= limit:
-                    break
+        seen: set[str] = set()
+        for href in ordered:
+            url = _normalize_tiktok_video_url(
+                _absolute_tiktok_url(str(href or ""))
+            )
+            vid = _video_id_from_tiktok_url(url)
+            if not vid or url in seen:
+                continue
+            seen.add(url)
+            found.append({"video_id": vid, "url": url})
+            if len(found) >= limit:
+                break
         if found:
             _log(
                 "TikToks upload: ссылки для сверки — "
@@ -4521,9 +4689,32 @@ def _collect_recent_tiktok_posts(
             )
             return found
         now = time.monotonic()
+        if no_href_since is None:
+            no_href_since = now
+        elif reloads < 2 and now - no_href_since >= 25.0:
+            reloads += 1
+            no_href_since = None
+            _log(
+                "TikToks upload: ссылок в таблице нет — "
+                "обновляем страницу постов…"
+            )
+            _open_studio_posts(page, keep_in_background=keep_in_background)
+            continue
+        if read_err and not logged_read_err:
+            logged_read_err = True
+            _log(
+                "TikToks upload: не удалось прочитать таблицу постов: "
+                + read_err[:300]
+            )
         if now - last_log >= 8.0:
             last_log = now
-            _log("TikToks upload: таблица постов ещё пустая, ждём…")
+            if rows:
+                _log(
+                    "TikToks upload: строки постов есть "
+                    f"({rows}), ссылки ещё не прочитались, ждём…"
+                )
+            else:
+                _log("TikToks upload: таблица постов ещё пустая, ждём…")
         try:
             page.wait_for_timeout(500)
         except Exception:
@@ -4554,6 +4745,7 @@ def run_tiktok_reels_upload(
     scheduled_batch=None,
     on_each_done=None,
     warmup_minutes: int = 0,
+    warmup_each_video: bool = True,
     recommend_music: bool = False,
     publish_before_checks: bool = False,
 ) -> dict[str, Any]:
@@ -4622,11 +4814,22 @@ def run_tiktok_reels_upload(
             )
 
         if warmup_minutes > 0:
-            from zaliver.tiktok_upload.reels_warmup import warmup_recommendations_for_duration
+            do_warmup = warmup_each_video or _claim_profile_warmup_once(
+                profile_id, job_index=job_i
+            )
+            if do_warmup:
+                from zaliver.tiktok_upload.reels_warmup import (
+                    warmup_recommendations_for_duration,
+                )
 
-            _open_tiktok_home(page, keep_in_background=keep_in_background)
-            _log(f"TikTok: прогрев перед заливом — {warmup_minutes} мин.")
-            warmup_recommendations_for_duration(page, warmup_minutes * 60)
+                _open_tiktok_home(page, keep_in_background=keep_in_background)
+                _log(f"TikTok: прогрев перед заливом — {warmup_minutes} мин.")
+                warmup_recommendations_for_duration(page, warmup_minutes * 60)
+            else:
+                _log(
+                    "TikTok: прогрев в этой сессии уже был — "
+                    "это видео без прогрева."
+                )
 
         for attempt in range(1, _CREATE_FLOW_RETRY_ATTEMPTS + 1):
             try:

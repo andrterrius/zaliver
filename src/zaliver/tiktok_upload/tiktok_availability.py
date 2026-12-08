@@ -28,6 +28,11 @@ from zaliver.tiktok_upload.register import (
 _IG_READY_MAX_S = 90.0
 # Антидетект отдаёт CDP раньше, чем вкладка уходит с about:blank.
 _BLANK_SETTLE_S = 20.0
+# Главная часто уже в URL, а сайдбар дорисовывается позже. Не перезагружаем,
+# пока эта пауза не вышла.
+_HOME_UI_WAIT_S = 30.0
+# Сессия уже есть, но сайдбар ещё пустой — ждём дольше одного кадра.
+_SIDEBAR_REOPEN_AFTER_S = 18.0
 
 
 class TikTokAccountSuspendedError(RuntimeError):
@@ -128,6 +133,26 @@ def _tiktok_home_ui_ready(page) -> bool:
         )
     except Exception:
         return False
+
+
+def _wait_tiktok_home_ui(page, seconds: float) -> bool:
+    """Ждём сайдбар или ленту, не перезагружая страницу."""
+    if _tiktok_home_ui_ready(page):
+        return True
+    wait_s = max(0.0, float(seconds))
+    if wait_s <= 0:
+        return False
+    _log(f"TikTok: ждём отрисовку главной до {wait_s:.0f} с…")
+    deadline = time.monotonic() + wait_s
+    while time.monotonic() < deadline:
+        if _tiktok_home_ui_ready(page):
+            _log("TikTok: главная отрисовалась.")
+            return True
+        try:
+            page.wait_for_timeout(500)
+        except Exception:
+            time.sleep(0.5)
+    return False
 
 
 def _reopen_tiktok_home(page, *, reason: str):
@@ -262,16 +287,25 @@ def verify_tiktok_home_available(
     url0 = _page_url(page)
     low0 = url0.lower()
     already_on_home = _is_tiktok_home_feed_url(url0)
+    reopened_home = False
 
     if already_on_home and _tiktok_home_ui_ready(page):
         _log(f"TikTok: уже на главной (URL={url0!r}) — без повторной навигации.")
     elif already_on_home:
         _log(
             f"TikTok: URL главной есть ({url0!r}), "
-            "но интерфейс не открылся — переходим ещё раз."
+            "интерфейс ещё грузится — ждём отрисовку."
         )
-        _use(_reopen_tiktok_home(page, reason="первичная вкладка не отрисовалась"))
-        already_on_home = _tiktok_home_ui_ready(page)
+        if _wait_tiktok_home_ui(page, _HOME_UI_WAIT_S):
+            already_on_home = True
+        else:
+            _use(
+                _reopen_tiktok_home(
+                    page, reason="главная так и не отрисовалась"
+                )
+            )
+            reopened_home = True
+            already_on_home = _wait_tiktok_home_ui(page, _HOME_UI_WAIT_S)
     elif _is_tiktok_url(url0):
         # После залива с keep_browser_open часто /video/... — сайдбар Log in
         # надёжнее проверять с главной ленты.
@@ -307,11 +341,19 @@ def verify_tiktok_home_available(
             _use(_navigate_page_to(page, TIKTOK_URL))
             already_on_home = False
 
-    # Холодный старт (splash / about:blank): через 1.5 с ещё раз открываем главную.
+    # Холодный старт: даём первой загрузке дорисоваться и только потом
+    # открываем главную ещё раз. Повтор сразу после своего же reload не нужен.
     # Если лента уже открыта — не перезагружаем: параллельный TikTok+Instagram
     # иначе оба зависают на page.goto(wait_until=commit) по 90 с.
-    if not already_on_home:
-        _use(_reopen_tiktok_home(page, reason="ждём 1.5 с и переоткрываем главную"))
+    if not already_on_home and not reopened_home:
+        if _wait_tiktok_home_ui(page, _HOME_UI_WAIT_S):
+            already_on_home = True
+        else:
+            _use(
+                _reopen_tiktok_home(
+                    page, reason="ждём загрузку и переоткрываем главную"
+                )
+            )
 
     _raise_if_accounts_suspended(page)
     accept_tiktok_cookie_consent_if_present(page, appear_seconds=2.0)
@@ -323,7 +365,7 @@ def verify_tiktok_home_available(
     relogin_tried = False
     nav_wait_logged = False
     nav_stuck_since: float | None = None
-    home_reopens_left = 2
+    home_reopens_left = 1
     while time.monotonic() < deadline:
         last_url = _page_url(page)
         _raise_if_accounts_suspended(page)
@@ -381,7 +423,7 @@ def verify_tiktok_home_available(
                 elif (
                     home_reopens_left > 0
                     and nav_stuck_since is not None
-                    and time.monotonic() - nav_stuck_since >= 8.0
+                    and time.monotonic() - nav_stuck_since >= _SIDEBAR_REOPEN_AFTER_S
                 ):
                     home_reopens_left -= 1
                     nav_stuck_since = time.monotonic()

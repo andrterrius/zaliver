@@ -5550,6 +5550,7 @@ class _YtInstIgJob:
     # Параллельно items: время отложки для TikTok (None — публикация сразу).
     schedule_ats: list | None = None
     warmup_minutes: int = 0
+    warmup_each_video: bool = True
     recommend_music: bool = False
     publish_before_checks: bool = False
     done: threading.Event = field(default_factory=threading.Event)
@@ -6093,6 +6094,7 @@ class _YtInstTtPipeline:
                             wait_youtube_before_done=job.youtube_done,
                             schedule_publish_at=sched_at,
                             warmup_minutes=job.warmup_minutes,
+                            warmup_each_video=job.warmup_each_video,
                             recommend_music=job.recommend_music,
                             publish_before_checks=job.publish_before_checks,
                         )
@@ -6347,6 +6349,7 @@ def _run_youtube_and_instagram_parallel(
     tt_session_password: str = "",
     tt_session_twofa: str = "",
     tiktok_warmup_minutes: int = 0,
+    tiktok_warmup_each_video: bool = True,
     tiktok_recommend_music: bool = False,
     tiktok_publish_before_checks: bool = False,
     on_tiktok_success: Callable[[dict], None] | None = None,
@@ -6610,6 +6613,7 @@ def _run_youtube_and_instagram_parallel(
             items=tt_items,
             schedule_ats=tt_schedule_ats,
             warmup_minutes=tiktok_warmup_minutes,
+            warmup_each_video=tiktok_warmup_each_video,
             recommend_music=tiktok_recommend_music,
             publish_before_checks=tiktok_publish_before_checks,
             on_success=on_tiktok_success,
@@ -7113,6 +7117,7 @@ def _run_youtube_then_instagram_session(
     tt_session_password: str = "",
     tt_session_twofa: str = "",
     tiktok_warmup_minutes: int = 0,
+    tiktok_warmup_each_video: bool = True,
     tiktok_recommend_music: bool = False,
     tiktok_publish_before_checks: bool = False,
     on_tiktok_success: Callable[[dict], None] | None = None,
@@ -7154,6 +7159,7 @@ def _run_youtube_then_instagram_session(
         tt_session_password=tt_session_password,
         tt_session_twofa=tt_session_twofa,
                     tiktok_warmup_minutes=tiktok_warmup_minutes,
+                    tiktok_warmup_each_video=tiktok_warmup_each_video,
                     tiktok_recommend_music=tiktok_recommend_music,
                     tiktok_publish_before_checks=tiktok_publish_before_checks,
         on_tiktok_success=on_tiktok_success,
@@ -7254,6 +7260,7 @@ def upload_youtube_and_instagram_in_profile(
     tt_session_password: str = "",
     tt_session_twofa: str = "",
     tiktok_warmup_minutes: int = 0,
+    tiktok_warmup_each_video: bool = True,
     tiktok_recommend_music: bool = False,
     tiktok_publish_before_checks: bool = False,
     on_tiktok_success=None,
@@ -7369,6 +7376,7 @@ def upload_youtube_and_instagram_in_profile(
                     tt_session_password=tt_session_password,
                     tt_session_twofa=tt_session_twofa,
                     tiktok_warmup_minutes=tiktok_warmup_minutes,
+                    tiktok_warmup_each_video=tiktok_warmup_each_video,
                     tiktok_recommend_music=tiktok_recommend_music,
                     tiktok_publish_before_checks=tiktok_publish_before_checks,
                     on_tiktok_success=on_tiktok_success,
@@ -7569,6 +7577,7 @@ def upload_youtube_and_instagram_in_local_antidetect_profile(
     tt_session_password: str = "",
     tt_session_twofa: str = "",
     tiktok_warmup_minutes: int = 0,
+    tiktok_warmup_each_video: bool = True,
     tiktok_recommend_music: bool = False,
     tiktok_publish_before_checks: bool = False,
     on_tiktok_success=None,
@@ -7800,6 +7809,7 @@ def upload_youtube_and_instagram_in_local_antidetect_profile(
                         tt_session_password=tt_pwd,
                         tt_session_twofa=tt_twofa,
                     tiktok_warmup_minutes=tiktok_warmup_minutes,
+                    tiktok_warmup_each_video=tiktok_warmup_each_video,
                     tiktok_recommend_music=tiktok_recommend_music,
                     tiktok_publish_before_checks=tiktok_publish_before_checks,
                         on_tiktok_success=on_tiktok_success,

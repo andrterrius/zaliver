@@ -1014,6 +1014,7 @@ def upload_tiktok_reel_in_profile(
     scheduled_batch=None,
     on_each_done=None,
     warmup_minutes: int = 0,
+    warmup_each_video: bool = True,
     recommend_music: bool = False,
     publish_before_checks: bool = False,
 ) -> dict:
@@ -1074,6 +1075,7 @@ def upload_tiktok_reel_in_profile(
                         schedule_publish_at=schedule_publish_at,
                         scheduled_batch=scheduled_batch,
                         warmup_minutes=warmup_minutes,
+                        warmup_each_video=warmup_each_video,
                         recommend_music=recommend_music,
                         publish_before_checks=publish_before_checks,
                     )
@@ -1171,6 +1173,7 @@ def upload_tiktok_reel_in_profile(
                 schedule_publish_at=schedule_publish_at,
                 scheduled_batch=scheduled_batch,
                         warmup_minutes=warmup_minutes,
+                        warmup_each_video=warmup_each_video,
                         recommend_music=recommend_music,
                         publish_before_checks=publish_before_checks,
                 on_each_done=on_each_done,
@@ -1317,6 +1320,7 @@ def upload_tiktok_reel_in_local_antidetect_profile(
     scheduled_batch=None,
     on_each_done=None,
     warmup_minutes: int = 0,
+    warmup_each_video: bool = True,
     recommend_music: bool = False,
     publish_before_checks: bool = False,
 ) -> dict:
@@ -1404,6 +1408,7 @@ def upload_tiktok_reel_in_local_antidetect_profile(
                         schedule_publish_at=schedule_publish_at,
                         scheduled_batch=scheduled_batch,
                         warmup_minutes=warmup_minutes,
+                        warmup_each_video=warmup_each_video,
                         recommend_music=recommend_music,
                         publish_before_checks=publish_before_checks,
                     )
@@ -1601,6 +1606,7 @@ def upload_tiktok_reel_in_local_antidetect_profile(
                 schedule_publish_at=schedule_publish_at,
                 scheduled_batch=scheduled_batch,
                         warmup_minutes=warmup_minutes,
+                        warmup_each_video=warmup_each_video,
                         recommend_music=recommend_music,
                         publish_before_checks=publish_before_checks,
                 on_each_done=on_each_done,

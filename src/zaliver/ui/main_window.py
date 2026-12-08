@@ -4585,8 +4585,35 @@ class MainWindow(QWidget):
 
         tiktok_upload_warmup_cb = QCheckBox("Прогрев TikTok перед заливом")
         tiktok_upload_warmup_cb.setChecked(True)
-        tiktok_upload_warmup_cb.setToolTip("Перед каждым видео смотреть рекомендации TikTok. Длительность задаётся в настройках.")
-        tiktok_upload_warmup_cb.setVisible(self._platform in (PLATFORM_TIKTOK, PLATFORM_YT_INST_TT))
+        tiktok_upload_warmup_cb.setToolTip(
+            "Перед заливом смотреть рекомендации TikTok. "
+            "Длительность задаётся в настройках."
+        )
+        tiktok_upload_warmup_cb.setVisible(
+            self._platform in (PLATFORM_TIKTOK, PLATFORM_YT_INST_TT)
+        )
+        tiktok_upload_warmup_each_cb = QCheckBox("Прогрев перед каждым видео")
+        tiktok_upload_warmup_each_cb.setChecked(True)
+        tiktok_upload_warmup_each_cb.setToolTip(
+            "Если включено, лента смотрится перед каждым видео профиля. "
+            "Если снять — прогрев только перед первым видео этого профиля "
+            "в сессии, остальные заливаются сразу."
+        )
+        tiktok_upload_warmup_each_row = QWidget()
+        tiktok_upload_warmup_each_row_l = QHBoxLayout(tiktok_upload_warmup_each_row)
+        tiktok_upload_warmup_each_row_l.setContentsMargins(22, 0, 0, 0)
+        tiktok_upload_warmup_each_row_l.setSpacing(0)
+        tiktok_upload_warmup_each_row_l.addWidget(tiktok_upload_warmup_each_cb)
+        tiktok_upload_warmup_each_row_l.addStretch(1)
+
+        def _sync_tiktok_warmup_each(*_args) -> None:
+            tiktok_upload_warmup_each_row.setVisible(
+                tiktok_upload_warmup_cb.isVisible()
+                and tiktok_upload_warmup_cb.isChecked()
+            )
+
+        tiktok_upload_warmup_cb.toggled.connect(_sync_tiktok_warmup_each)
+        _sync_tiktok_warmup_each()
         tiktok_publish_before_checks_cb = QCheckBox("Опубликовать до проверок")
         tiktok_publish_before_checks_cb.setChecked(False)
         tiktok_publish_before_checks_cb.setToolTip("Не ждать завершения проверок TikTok и не отключать их перед публикацией.")
@@ -5186,6 +5213,7 @@ class MainWindow(QWidget):
         tiktok_opts_layout.setSpacing(4)
         tiktok_opts_layout.addWidget(tiktok_publish_before_checks_cb)
         tiktok_opts_layout.addWidget(tiktok_upload_warmup_cb)
+        tiktok_opts_layout.addWidget(tiktok_upload_warmup_each_row)
         tiktok_opts_layout.addWidget(tiktok_recommend_music_cb)
         grid.addWidget(tiktok_opts, 8, 1)
         grid.addWidget(QLabel("Профили:"), 9, 0, Qt.AlignmentFlag.AlignTop)
@@ -5308,6 +5336,7 @@ class MainWindow(QWidget):
                 "schedule_publish": schedule_publish,
                 "schedule_times_iso": schedule_times_iso,
                 "tiktok_upload_warmup": tiktok_upload_warmup_cb.isChecked(),
+                "tiktok_warmup_each_video": tiktok_upload_warmup_each_cb.isChecked(),
                 "tiktok_recommend_music": tiktok_recommend_music_cb.isChecked(),
                 "tiktok_publish_before_checks": tiktok_publish_before_checks_cb.isChecked(),
                 "schedule_warmup_shorts": schedule_warmup_shorts,
@@ -5335,6 +5364,7 @@ class MainWindow(QWidget):
             "schedule_publish": schedule_publish,
             "schedule_times_iso": schedule_times_iso,
                 "tiktok_upload_warmup": tiktok_upload_warmup_cb.isChecked(),
+                "tiktok_warmup_each_video": tiktok_upload_warmup_each_cb.isChecked(),
                 "tiktok_recommend_music": tiktok_recommend_music_cb.isChecked(),
                 "tiktok_publish_before_checks": tiktok_publish_before_checks_cb.isChecked(),
             "schedule_warmup_shorts": schedule_warmup_shorts,
@@ -13478,6 +13508,10 @@ class MainWindow(QWidget):
         schedule_times = list(upload_req.schedule_times)
         schedule_batch_size = len(schedule_times)
         tiktok_warmup_minutes = max(1, self._settings.value("tiktok/upload_warmup_minutes", 10, type=int)) if pending.get("tiktok_upload_warmup") else 0
+        tiktok_warmup_each_video = bool(pending.get("tiktok_warmup_each_video", True))
+        from zaliver.tiktok_upload.reels_upload import reset_tiktok_upload_warmup_session
+
+        reset_tiktok_upload_warmup_session()
         tiktok_recommend_music = bool(pending.get("tiktok_recommend_music"))
         tiktok_publish_before_checks = bool(pending.get("tiktok_publish_before_checks"))
         schedule_warmup_shorts = upload_req.schedule_warmup_shorts
@@ -14265,6 +14299,7 @@ class MainWindow(QWidget):
                     crop_aspect=ig_crop_aspect,
                     include_tiktok=bool(user_wants_tiktok),
                     tiktok_warmup_minutes=tiktok_warmup_minutes,
+                    tiktok_warmup_each_video=tiktok_warmup_each_video,
                     tiktok_recommend_music=tiktok_recommend_music,
                     tiktok_publish_before_checks=tiktok_publish_before_checks,
                     tt_session_login=tt_login,
@@ -14471,6 +14506,7 @@ class MainWindow(QWidget):
                 )
                 if self._platform == PLATFORM_TIKTOK:
                     ig_kw["warmup_minutes"] = tiktok_warmup_minutes
+                    ig_kw["warmup_each_video"] = tiktok_warmup_each_video
                     ig_kw["recommend_music"] = tiktok_recommend_music
                     ig_kw["publish_before_checks"] = tiktok_publish_before_checks
                     ig_kw["schedule_publish_at"] = task.schedule_publish_at

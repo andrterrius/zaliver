@@ -4376,6 +4376,9 @@ def _video_id_from_tiktok_url(url: str) -> str:
     m = _TT_VIDEO_HREF_RE.search(url or "")
     if m:
         return m.group(2)
+    m = re.search(r"/video/(\d{8,})", url or "", re.I)
+    if m:
+        return m.group(1)
     return _video_id_from_reel_url(url)
 
 
@@ -4420,13 +4423,15 @@ _RECENT_POST_HREFS_JS = r"""(limit) => {
       return false;
     }
   };
+  const boxOf = (el) => (el && el._zaliverBox) || el;
   const inView = (el) => {
     try {
-      const r = el.getBoundingClientRect();
+      const node = boxOf(el);
+      const r = node.getBoundingClientRect();
       if (!r || r.width < 1 || r.height < 1) return false;
       if (r.bottom <= 0 || r.top >= window.innerHeight) return false;
       if (r.right <= 0 || r.left >= window.innerWidth) return false;
-      const st = window.getComputedStyle(el);
+      const st = window.getComputedStyle(node);
       return !!st && st.display !== 'none' && st.visibility !== 'hidden';
     } catch (e) {
       return false;
@@ -4434,6 +4439,7 @@ _RECENT_POST_HREFS_JS = r"""(limit) => {
   };
   const hrefOf = (el) => {
     if (!el) return '';
+    if (el._zaliverHref) return String(el._zaliverHref);
     const own = String((el.getAttribute && el.getAttribute('href')) || '');
     if (idRe.test(own)) return own;
     try {
@@ -4467,6 +4473,90 @@ _RECENT_POST_HREFS_JS = r"""(limit) => {
       if (nodes[i].shadowRoot) harvest(nodes[i].shadowRoot, anchors);
     }
   }
+  // Пустое описание — не ссылка, а текст «No description». Id ролика лежит
+  // в props строки (itemId / awemeId), не в href.
+  const bareIdRe = /^\d{15,22}$/;
+  const idKeyRe = /^(itemId|item_id|videoId|video_id|awemeId|aweme_id|groupId|group_id|postId|post_id)$/i;
+  const reactVideoId = (el) => {
+    const seen = new Set();
+    const fromVal = (v, depth, viaItem) => {
+      if (v == null || depth > 5) return '';
+      if (typeof v === 'string') {
+        const m = v.match(idRe);
+        return m ? m[1] : '';
+      }
+      if (typeof v !== 'object') return '';
+      if (seen.has(v)) return '';
+      seen.add(v);
+      let keys = [];
+      try { keys = Object.keys(v); } catch (e) { return ''; }
+      if (Array.isArray(v)) {
+        for (let i = 0; i < v.length && i < 12; i++) {
+          const got = fromVal(v[i], depth + 1, viaItem);
+          if (got) return got;
+        }
+        return '';
+      }
+      for (const k of keys) {
+        if (k === 'stateNode' || k === 'alternate' || k === 'child' || k === 'sibling' || k === 'return' || k.startsWith('__react')) continue;
+        let val;
+        try { val = v[k]; } catch (e) { continue; }
+        const named = idKeyRe.test(k) || (viaItem && k === 'id');
+        if (named && (typeof val === 'string' || typeof val === 'number') && bareIdRe.test(String(val))) {
+          return String(val);
+        }
+        if (typeof val === 'string') {
+          const m = val.match(idRe);
+          if (m) return m[1];
+        }
+      }
+      const nested = ['memoizedProps', 'pendingProps', 'props', 'item', 'post', 'video', 'aweme', 'data', 'info', 'payload'];
+      for (const k of nested) {
+        if (v[k] == null) continue;
+        const got = fromVal(v[k], depth + 1, viaItem || /item|post|video|aweme/i.test(k));
+        if (got) return got;
+      }
+      return '';
+    };
+    let fiber = null;
+    try {
+      for (const k of Object.keys(el)) {
+        if (k.startsWith('__reactProps$')) {
+          const got = fromVal(el[k], 0, false);
+          if (got) return got;
+        } else if (k.startsWith('__reactFiber$')) {
+          fiber = el[k];
+        }
+      }
+    } catch (e) {}
+    for (let i = 0; i < 14 && fiber; i++) {
+      const got = fromVal(fiber.memoizedProps, 0, false) || fromVal(fiber.pendingProps, 0, false);
+      if (got) return got;
+      fiber = fiber.return;
+    }
+    return '';
+  };
+  let pageUser = '';
+  try {
+    const skipUser = new Set(['video', 'tag', 'music', 'live', 'explore', 'search', 'foryou', 'following']);
+    document.querySelectorAll('a[href*="/@"]').forEach((a) => {
+      if (pageUser) return;
+      const m = String(a.getAttribute('href') || '').match(/\/@([^/?#]+)/);
+      if (m && !skipUser.has(m[1].toLowerCase())) pageUser = m[1];
+    });
+  } catch (e) {}
+  document.querySelectorAll('[data-tt="components_PostTable_Absolute"]').forEach((row) => {
+    if (row.querySelector && row.querySelector('a[href*="/video/"]')) return;
+    const vid = reactVideoId(row);
+    if (!vid) return;
+    const href = pageUser ? ('/@' + pageUser + '/video/' + vid) : ('/video/' + vid);
+    anchors.push({
+      _zaliverHref: href,
+      _zaliverBox: row,
+      getAttribute() { return ''; },
+      getBoundingClientRect() { return row.getBoundingClientRect(); },
+    });
+  });
   const take = (keep) => {
     const mapped = [];
     const seen = new Set();
@@ -4479,7 +4569,7 @@ _RECENT_POST_HREFS_JS = r"""(limit) => {
       let top = 0;
       let left = 0;
       try {
-        const r = el.getBoundingClientRect();
+        const r = boxOf(el).getBoundingClientRect();
         top = r.top;
         left = r.left;
       } catch (e) {}
@@ -4493,7 +4583,66 @@ _RECENT_POST_HREFS_JS = r"""(limit) => {
   if (!mapped.length) mapped = take(null);
   let rows = 0;
   try { rows = document.querySelectorAll(rowSel).length; } catch (e) { rows = 0; }
-  return { hrefs: mapped.slice(0, maxN).map((x) => x.href), rows };
+
+  // Таблица без <a href> (пустое описание — «No description»): id и ник
+  // лежат в JSON страницы, в том числе в виде nickname&quot;:&quot;…&quot;
+  // и item_id=… / item_id&quot;:&quot;…&quot;.
+  const embeddedPostHrefs = () => {
+    let html = '';
+    try {
+      html = document.documentElement ? document.documentElement.innerHTML : '';
+    } catch (e) {
+      html = '';
+    }
+    if (!html) return [];
+    let nick = '';
+    const nickRes = [
+      /nickname(?:&quot;|")\s*:\s*(?:&quot;|")([^&"\\]+)/,
+      /unique_id(?:&quot;|")\s*:\s*(?:&quot;|")([^&"\\]+)/,
+      /uniqueId(?:&quot;|")\s*:\s*(?:&quot;|")([^&"\\]+)/,
+    ];
+    for (const re of nickRes) {
+      const m = html.match(re);
+      if (m && m[1]) {
+        nick = m[1];
+        break;
+      }
+    }
+    if (!nick) nick = pageUser;
+    const ids = [];
+    const seenId = new Set();
+    const idScan = /item_id(?:&quot;|")?\s*[:=]\s*(?:&quot;|")?(\d{8,})/g;
+    let found;
+    while ((found = idScan.exec(html))) {
+      if (seenId.has(found[1])) continue;
+      seenId.add(found[1]);
+      ids.push(found[1]);
+      if (ids.length >= maxN) break;
+    }
+    return ids.map((id) => (nick ? ('/@' + nick + '/video/' + id) : ('/video/' + id)));
+  };
+
+  let hrefs = mapped.slice(0, maxN).map((x) => x.href);
+  const embedded = embeddedPostHrefs();
+  if (!hrefs.length) {
+    hrefs = embedded;
+    if (hrefs.length && !rows) rows = hrefs.length;
+  } else if (embedded.length) {
+    const have = new Set();
+    hrefs.forEach((h) => {
+      const mm = String(h).match(idRe);
+      if (mm) have.add(mm[1]);
+    });
+    const missing = [];
+    for (const h of embedded) {
+      const mm = String(h).match(idRe);
+      if (!mm || have.has(mm[1])) continue;
+      have.add(mm[1]);
+      missing.push(h);
+    }
+    if (missing.length) hrefs = missing.concat(hrefs).slice(0, maxN);
+  }
+  return { hrefs, rows };
 }"""
 _POSTS_TABLE_PRESENT_JS = """() => !!document.querySelector(
   '[data-tt="components_PostPage_FlexColumn"], [data-tt="components_PostTable_Container"], [data-tt="components_PostInfoCell_a"]'

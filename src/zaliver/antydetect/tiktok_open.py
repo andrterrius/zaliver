@@ -1640,10 +1640,17 @@ def upload_tiktok_reel_in_local_antidetect_profile(
             except Exception:
                 pass
         try:
-            _log(
-                "Local antidetect: залив Тиктоков завершён за "
-                f"{time.perf_counter() - started_at:.1f} с."
-            )
+            elapsed = time.perf_counter() - started_at
+            if keep_open:
+                _log(
+                    "Local antidetect: этот ролик завершён за "
+                    f"{elapsed:.1f} с, сессию браузера не останавливаем."
+                )
+            else:
+                _log(
+                    "Local antidetect: залив Тиктоков завершён за "
+                    f"{elapsed:.1f} с."
+                )
         except Exception:
             pass
         api.close()

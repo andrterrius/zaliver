@@ -13507,6 +13507,15 @@ class MainWindow(QWidget):
         keep_studio_title = upload_req.keep_studio_title
         schedule_times = list(upload_req.schedule_times)
         schedule_batch_size = len(schedule_times)
+        # Отложка не ждёт паузу между роликами: они стартуют подряд.
+        # Иначе браузер закрывается после первого, хотя очередь ещё не пуста.
+        if schedule_batch_size > 0 and not ig_keep_browser_open:
+            ig_keep_browser_open = True
+            upload_req.keep_browser_open = True
+            self._append_session_log(
+                f"{upload_platform_label}: отложка — ролики идут подряд, "
+                "браузер профиля не закрывается между ними."
+            )
         tiktok_warmup_minutes = max(1, self._settings.value("tiktok/upload_warmup_minutes", 10, type=int)) if pending.get("tiktok_upload_warmup") else 0
         tiktok_warmup_each_video = bool(pending.get("tiktok_warmup_each_video", True))
         from zaliver.tiktok_upload.reels_upload import reset_tiktok_upload_warmup_session

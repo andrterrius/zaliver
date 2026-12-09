@@ -5,7 +5,6 @@ from __future__ import annotations
 import os
 import secrets
 import threading
-import tempfile
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass
 from pathlib import Path
@@ -90,6 +89,7 @@ def _attempt_stitch_with_music(
     log: LogCallback,
     cancel_check: Callable[[], bool],
     tag: str,
+    banners_by_video: Optional[Dict[str, list]] = None,
 ) -> Optional[str]:
     """Одна попытка склейки. None — успех, иначе текст ошибки."""
     if cancel_check():
@@ -109,6 +109,7 @@ def _attempt_stitch_with_music(
             transition_duration=transition_duration,
             transition_random=bool(transition_random),
             mute_source_audio=bool(mute_source_audio),
+            banners_by_video=banners_by_video,
         )
         if not result or not output_path.is_file():
             return "Не удалось склеить видео из исходников."
@@ -135,6 +136,7 @@ def _run_stitch_job(
     log: LogCallback,
     cancel_check: Callable[[], bool],
     n_jobs: int,
+    banners_by_video: Optional[Dict[str, list]] = None,
 ) -> StitchJob:
     if cancel_check():
         job.error = "Отменено."
@@ -164,6 +166,7 @@ def _run_stitch_job(
             log=log,
             cancel_check=cancel_check,
             tag=tag,
+            banners_by_video=banners_by_video,
         )
         if err is None:
             job.finished = True
@@ -203,6 +206,7 @@ def _run_stitch_job(
             log=log,
             cancel_check=cancel_check,
             tag=tag,
+            banners_by_video=banners_by_video,
         )
         if err is None:
             job.finished = True
@@ -271,7 +275,6 @@ class StitchingService:
                 "обрабатывается следующее."
             )
 
-        banner_temp = None
         try:
             out_dir = Path(options["output_dir"])
             part_pools = collect_stitch_part_pools(options)
@@ -302,18 +305,9 @@ class StitchingService:
                 self._sink.on_finished(False, f"Не удалось создать выходную папку: {e}")
                 return
 
-            banners_by_video = options.get('banners_by_video')
-            if banners_by_video and any(banners_by_video.values()):
-                from zaliver.processing.banner_overlay import prepare_banner_sources
-                banner_temp = tempfile.TemporaryDirectory(prefix='.zaliver_banners_', dir=str(out_dir))
-                lengths = [len(pool) for pool in part_pools]
-                sources = [path for pool in part_pools for path in pool]
-                sources = prepare_banner_sources(sources, banners_by_video, banner_temp.name,
-                                                 cancel_check=lambda: self._cancelled, log=log)
-                offset = 0
-                for i, length in enumerate(lengths):
-                    part_pools[i] = sources[offset:offset + length]
-                    offset += length
+            banners_by_video = options.get('banners_by_video') or {}
+            if any(banners_by_video.values()):
+                log("Баннеры накладываются в том же проходе ffmpeg, без промежуточных копий.")
 
             text_overlay_enabled = False
             raw_text_overlay = options.get("text_overlay")
@@ -582,6 +576,7 @@ class StitchingService:
                 log=log,
                 cancel_check=cancelled,
                 n_jobs=n_jobs,
+                banners_by_video=banners_by_video,
             )
 
             if max_concurrent <= 1 or n_jobs == 1:
@@ -665,8 +660,6 @@ class StitchingService:
         except Exception as e:
             self._sink.on_finished(False, str(e).strip() or repr(e))
         finally:
-            if banner_temp is not None:
-                banner_temp.cleanup()
             buf = getattr(self, "_ready_buffer", None)
             if buf is not None:
                 buf.close()

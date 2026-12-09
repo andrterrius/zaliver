@@ -287,6 +287,8 @@ def process_chunk_disk(task: Dict[str, Any]) -> Dict[str, Any]:
         text_overlay=text_overlay,
         total_frames=total_frames,
         fps=float(fps),
+        banners=list(task.get("banners") or []),
+        banner_time_offset=(float(start) / float(fps)) if float(fps) > 1e-6 else 0.0,
     )
 
     attempts: list[tuple[str, Optional[object], list[str], str, list[str]]] = []

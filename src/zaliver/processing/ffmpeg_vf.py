@@ -112,6 +112,57 @@ def _eq_block(settings: UniquifySettings) -> str:
     return ",".join(parts)
 
 
+def apply_text_and_banners(
+    base: str,
+    *,
+    text_overlay: Optional[ScaledTextOverlay],
+    start_frame: int,
+    frame_count: int,
+    total_frames: int,
+    fps: float,
+    frame_width: int,
+    frame_height: int,
+    banners: list | None = None,
+    banner_time_offset: float = 0.0,
+) -> tuple[str, list[str]]:
+    """Text, then banners, on a graph that already ends at [v0]. Output is [outv]."""
+    emoji_argv: list[str] = []
+    emoji_count = 0
+    if text_overlay and text_overlay.lines:
+        built = build_text_overlay_filters(
+            text_overlay,
+            "v0",
+            start_frame=int(start_frame),
+            frame_count=int(frame_count),
+            total_frames=int(total_frames),
+            fps=float(fps),
+            emoji_input_start=1,
+        )
+        graph = f"{base};{built.graph}"
+        emoji_argv = list(built.emoji_input_argv)
+        emoji_count = int(built.emoji_count)
+        banner_from = "outv"
+    else:
+        graph = base
+        banner_from = "v0"
+    if banners:
+        from zaliver.processing.banner_overlay import append_banner_graph
+
+        graph, banner_argv = append_banner_graph(
+            graph,
+            banners,
+            width=int(frame_width),
+            height=int(frame_height),
+            input_start=1 + emoji_count,
+            input_label=banner_from,
+            time_offset=float(banner_time_offset),
+        )
+        return graph, [*emoji_argv, *banner_argv]
+    if banner_from == "v0":
+        graph = f"{graph};[v0]null[outv]"
+    return graph, emoji_argv
+
+
 def build_uniquify_filtergraph(
     *,
     start_frame: int,
@@ -125,6 +176,8 @@ def build_uniquify_filtergraph(
     text_overlay: Optional[ScaledTextOverlay] = None,
     total_frames: int = 0,
     fps: float = 30.0,
+    banners: list | None = None,
+    banner_time_offset: float = 0.0,
 ) -> tuple[str, list[str]]:
     """
     Full -filter_complex graph: one video input [0:v] -> uniquified [outv].
@@ -346,15 +399,15 @@ def build_uniquify_filtergraph(
                 f"[bgsrc]{bg}[bg];[fgsrc]{foreground}[fg];"
                 f"[bg][fg]overlay={x:.3f}:{y:.3f}:shortest=1,format=yuv420p,"
                 f"{_uniquify_final_scale_block(w_out, h_out)}[v0]")
-    if text_overlay and text_overlay.lines:
-        built = build_text_overlay_filters(
-            text_overlay,
-            "v0",
-            start_frame=s,
-            frame_count=fc,
-            total_frames=int(total_frames),
-            fps=float(fps),
-            emoji_input_start=1,
-        )
-        return f"{base};{built.graph}", list(built.emoji_input_argv)
-    return f"{base};[v0]null[outv]", []
+    return apply_text_and_banners(
+        base,
+        text_overlay=text_overlay,
+        start_frame=s,
+        frame_count=fc,
+        total_frames=int(total_frames),
+        fps=float(fps),
+        frame_width=w_out,
+        frame_height=h_out,
+        banners=banners,
+        banner_time_offset=banner_time_offset,
+    )

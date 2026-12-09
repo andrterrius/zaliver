@@ -1129,7 +1129,11 @@ def _scene_filter_chain(
     out_label: str,
     *,
     gpu_pipeline: GpuPipeline | None = None,
-) -> str:
+    banners: list | None = None,
+    banner_input_index: int = 0,
+    source_size: tuple[int, int] | None = None,
+    banner_time: float = 0.0,
+) -> tuple[str, int]:
     fc = max(1, int(frame_count))
     last_frame = max(0, fc - 1)
     # Если probe-длительность чуть длиннее реальных кадров, fps/энкодер
@@ -1138,29 +1142,32 @@ def _scene_filter_chain(
         f"tpad=stop_mode=clone:stop={fc},"
         f"select='lte(n\\,{last_frame})',setpts=N/FRAME_RATE/TB[{out_label}]"
     )
-    if gpu_pipeline is None or gpu_pipeline.name in ("videotoolbox", "d3d11va"):
-        return (
-            f"[{input_index}:v]fps={fps},"
-            f"{_cpu_scale_pad_chain(width, height)},"
-            f"{tail}"
-        )
-    if gpu_pipeline.name == "cuda":
-        return (
-            f"[{input_index}:v]hwdownload,format=nv12,fps={fps},"
-            f"{_cpu_scale_pad_chain(width, height)},"
-            f"{tail}"
-        )
-    if gpu_pipeline.name == "qsv":
-        return (
-            f"[{input_index}:v]hwdownload,format=nv12,fps={fps},"
-            f"{_cpu_scale_pad_chain(width, height)},"
-            f"{tail}"
-        )
-    return (
-        f"[{input_index}:v]fps={fps},"
-        f"{_cpu_scale_pad_chain(width, height)},"
-        f"{tail}"
-    )
+    body = f"fps={fps},{_cpu_scale_pad_chain(width, height)},{tail}"
+    hw = gpu_pipeline is not None and gpu_pipeline.name in ("cuda", "qsv")
+    if not banners:
+        if hw:
+            return f"[{input_index}:v]hwdownload,format=nv12,{body}", banner_input_index
+        return f"[{input_index}:v]{body}", banner_input_index
+    from zaliver.processing.banner_overlay import banner_overlay_filters
+
+    parts: list[str] = []
+    src = f"{input_index}:v"
+    if hw:
+        src = f"sw{input_index}"
+        parts.append(f"[{input_index}:v]hwdownload,format=nv12[{src}]")
+    sw, sh = source_size or (width, height)
+    parts.append(banner_overlay_filters(
+        banners,
+        width=sw,
+        height=sh,
+        first_input_index=banner_input_index,
+        input_label=src,
+        output_label=f"mid{input_index}",
+        prefix=f"s{input_index}",
+        time_offset=banner_time,
+    ))
+    parts.append(f"[mid{input_index}]{body}")
+    return ";".join(parts), banner_input_index + len(banners)
 
 
 def _append_text_overlay_to_graph(
@@ -1211,6 +1218,7 @@ def _encode_args_for_scenes(
     total_duration_sec: float | None = None,
     video_transition: str | None = None,
     video_transition_duration: float = 0.0,
+    banners_by_video: dict | None = None,
 ) -> tuple[list[str], list[str], int, list[str]]:
     """Собирает input_args, filter_complex, суммарное число кадров и global hw args."""
     input_args: list[str] = []
@@ -1219,16 +1227,33 @@ def _encode_args_for_scenes(
     global_hw: list[str] = (
         list(gpu_pipeline.global_args) if gpu_pipeline is not None else []
     )
+    from zaliver.processing.banner_overlay import banner_input_argv, banner_lookup
+
+    banner_argv: list[str] = []
+    next_banner_input = len(scene_clips)
+    size_cache: dict[str, tuple[int, int]] = {}
     for i, fragment in enumerate(scene_clips):
         input_args.extend(_scene_input_args(fragment, gpu_pipeline))
         label = f"s{i}"
         concat_labels.append(f"[{label}]")
-        filters.append(
-            _scene_filter_chain(
-                i, width, height, fps, int(fragment['frame_count']), label,
-                gpu_pipeline=gpu_pipeline,
-            )
+        scene_banners = banner_lookup(banners_by_video, fragment.get("path"))
+        source_size = None
+        if scene_banners:
+            path = str(fragment.get("path") or "")
+            if path not in size_cache:
+                size_cache[path] = get_video_dimensions(path) or (width, height)
+            source_size = size_cache[path]
+            banner_argv.extend(banner_input_argv(scene_banners))
+        chain, next_banner_input = _scene_filter_chain(
+            i, width, height, fps, int(fragment['frame_count']), label,
+            gpu_pipeline=gpu_pipeline,
+            banners=scene_banners,
+            banner_input_index=next_banner_input,
+            source_size=source_size,
+            banner_time=float(fragment.get("start") or 0.0),
         )
+        filters.append(chain)
+    input_args.extend(banner_argv)
     n = len(scene_clips)
     fps_f = float(fps)
     total_frames = sum(int(fragment['frame_count']) for fragment in scene_clips)
@@ -1389,6 +1414,7 @@ def _render_with_gpu_fallback(
     total_duration_sec: float | None = None,
     video_transition: str | None = None,
     video_transition_duration: float = 0.0,
+    banners_by_video: dict | None = None,
     log: Optional[LogCallback] = None,
 ) -> None:
     enc, _ = pick_best_h264_encoder(
@@ -1415,6 +1441,7 @@ def _render_with_gpu_fallback(
                 total_duration_sec=total_duration_sec,
                 video_transition=video_transition,
                 video_transition_duration=video_transition_duration,
+                banners_by_video=banners_by_video,
             )
             if pipeline is not None and log is not None:
                 _log(f"    GPU: {gpu_pipeline_label(pipeline)}", log)
@@ -1474,6 +1501,7 @@ def render_scenes_combined(
     total_duration_sec: float | None = None,
     video_transition: str | None = None,
     video_transition_duration: float = 0.0,
+    banners_by_video: dict | None = None,
     log: Optional[LogCallback] = None,
 ) -> None:
     """Рендерит все сцены одним ffmpeg (общий filter_complex + concat/xfade)."""
@@ -1488,6 +1516,7 @@ def render_scenes_combined(
         total_duration_sec=total_duration_sec,
         video_transition=video_transition,
         video_transition_duration=video_transition_duration,
+        banners_by_video=banners_by_video,
         log=log,
     )
 
@@ -1514,6 +1543,7 @@ def render_scenes_batched(
     batch_size: int = SLICE_SCENE_BATCH_SIZE,
     video_transition: str | None = None,
     video_transition_duration: float = 0.0,
+    banners_by_video: dict | None = None,
     log: Optional[LogCallback] = None,
 ) -> None:
     """
@@ -1535,6 +1565,7 @@ def render_scenes_batched(
             total_duration_sec=total_duration_sec,
             video_transition=video_transition,
             video_transition_duration=video_transition_duration,
+            banners_by_video=banners_by_video,
             log=log,
         )
         return
@@ -1561,6 +1592,7 @@ def render_scenes_batched(
             fps,
             prefer_gpu=prefer_gpu,
             scaled_overlay=None,
+            banners_by_video=banners_by_video,
             log=log,
         )
         return bi, batch_path
@@ -1612,6 +1644,7 @@ def render_scene_clip(
     frame_count,
     *,
     prefer_gpu: bool = False,
+    banners_by_video: dict | None = None,
     log: Optional[LogCallback] = None,
 ):
     """Рендерит одну сцену с точным числом кадров."""
@@ -1622,6 +1655,7 @@ def render_scene_clip(
         height,
         fps,
         prefer_gpu=prefer_gpu,
+        banners_by_video=banners_by_video,
         log=log,
     )
 
@@ -1634,6 +1668,7 @@ def render_scenes_parallel(
     fps: int | float,
     *,
     prefer_gpu: bool = False,
+    banners_by_video: dict | None = None,
     log: Optional[LogCallback] = None,
 ) -> list[str]:
     """Параллельный рендер сцен (fallback, если один проход не удался)."""
@@ -1650,6 +1685,7 @@ def render_scenes_parallel(
             fps,
             fragment['frame_count'],
             prefer_gpu=prefer_gpu,
+            banners_by_video=banners_by_video,
             log=log,
         )
         return index, scene_file
@@ -2249,6 +2285,7 @@ def generate_video_from_segment(
         use_gpu_finalize: bool = False,
         text_overlay_cfg: dict | None = None,
         loop_audio: bool = False,
+        banners_by_video: dict | None = None,
 ):
     """Генерирует видео: смена фрагмента на каждом пике аудио.
 
@@ -2630,6 +2667,7 @@ def generate_video_from_segment(
                     total_duration_sec=total_video_duration,
                     video_transition=stitch_transition,
                     video_transition_duration=stitch_overlap,
+                    banners_by_video=banners_by_video,
                     log=log,
                 )
             else:
@@ -2643,6 +2681,7 @@ def generate_video_from_segment(
                     prefer_gpu=prefer_gpu_render,
                     scaled_overlay=scaled_overlay,
                     total_duration_sec=total_video_duration,
+                    banners_by_video=banners_by_video,
                     log=log,
                 )
         except Exception as batched_err:
@@ -2661,6 +2700,7 @@ def generate_video_from_segment(
                 height,
                 fps,
                 prefer_gpu=prefer_gpu_render,
+                banners_by_video=banners_by_video,
                 log=log,
             )
             concat_out = os.path.join(temp_dir, "concat_no_text.mp4")

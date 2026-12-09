@@ -8,7 +8,7 @@ from typing import List, Optional, Tuple
 from zaliver.processing import ffmpeg_vf as vf
 from zaliver.processing.ffmpeg_merge import ffmpeg_filters_list_text
 from zaliver.processing.pipeline import UniquifySettings
-from zaliver.processing.text_overlay import ScaledTextOverlay, build_text_overlay_filters
+from zaliver.processing.text_overlay import ScaledTextOverlay
 
 
 @dataclass(frozen=True)
@@ -173,6 +173,8 @@ def build_gpu_uniquify_filtergraph(
     text_overlay: Optional[ScaledTextOverlay] = None,
     total_frames: int = 0,
     fps: float = 30.0,
+    banners: list | None = None,
+    banner_time_offset: float = 0.0,
 ) -> tuple[str, list[str]]:
     s = int(start_frame)
     fc = int(frame_count)
@@ -214,18 +216,18 @@ def build_gpu_uniquify_filtergraph(
     )
     tail_s = ",".join(chain)
     base = f"[0:v]{tail_s}[v0]"
-    if text_overlay and text_overlay.lines:
-        built = build_text_overlay_filters(
-            text_overlay,
-            "v0",
-            start_frame=s,
-            frame_count=fc,
-            total_frames=int(total_frames),
-            fps=float(fps),
-            emoji_input_start=1,
-        )
-        return f"{base};{built.graph}", list(built.emoji_input_argv)
-    return f"{base};[v0]null[outv]", []
+    return vf.apply_text_and_banners(
+        base,
+        text_overlay=text_overlay,
+        start_frame=s,
+        frame_count=fc,
+        total_frames=int(total_frames),
+        fps=float(fps),
+        frame_width=w_out,
+        frame_height=h_out,
+        banners=banners,
+        banner_time_offset=banner_time_offset,
+    )
 
 
 def is_gpu_filter_fallback_error(stderr_lines: List[str]) -> bool:

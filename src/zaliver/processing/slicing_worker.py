@@ -6,7 +6,6 @@ import os
 import random
 import secrets
 import shutil
-import tempfile
 import threading
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass
@@ -147,6 +146,7 @@ def _attempt_slice_with_music(
     log: LogCallback,
     cancel_check: Callable[[], bool],
     tag: str,
+    banners_by_video: Optional[Dict[str, list]] = None,
 ) -> Optional[str]:
     """Одна попытка нарезки. None — успех, иначе текст ошибки."""
     if cancel_check():
@@ -199,6 +199,7 @@ def _attempt_slice_with_music(
             use_gpu=bool(use_gpu),
             use_gpu_finalize=bool(use_gpu_finalize),
             text_overlay_cfg=text_overlay_cfg,
+            banners_by_video=banners_by_video,
         )
         if not result or not output_path.is_file():
             return "Не удалось собрать видео из клипов."
@@ -227,6 +228,7 @@ def _run_slice_job(
     log: LogCallback,
     cancel_check: Callable[[], bool],
     n_jobs: int,
+    banners_by_video: Optional[Dict[str, list]] = None,
 ) -> SliceJob:
     if cancel_check():
         job.error = "Отменено."
@@ -262,6 +264,7 @@ def _run_slice_job(
             use_gpu=use_gpu,
             use_gpu_finalize=use_gpu_finalize,
             slice_fps_mode=slice_fps_mode,
+            banners_by_video=banners_by_video,
             log=log,
             cancel_check=cancel_check,
             tag=tag,
@@ -334,7 +337,6 @@ class SlicingService:
                 "обрабатывается следующее."
             )
 
-        banner_temp = None
         try:
             out_dir = Path(options["output_dir"])
             clip_pool: List[str] = []
@@ -367,12 +369,9 @@ class SlicingService:
                 self._sink.on_finished(False, f"Не удалось создать выходную папку: {e}")
                 return
 
-            banners_by_video = options.get('banners_by_video')
-            if banners_by_video and any(banners_by_video.values()):
-                from zaliver.processing.banner_overlay import prepare_banner_sources
-                banner_temp = tempfile.TemporaryDirectory(prefix='.zaliver_banners_', dir=str(out_dir))
-                clip_pool = prepare_banner_sources(clip_pool, banners_by_video, banner_temp.name,
-                                                   cancel_check=lambda: self._cancelled, log=log)
+            banners_by_video = options.get('banners_by_video') or {}
+            if any(banners_by_video.values()):
+                log("Баннеры накладываются в том же проходе ffmpeg, без промежуточных копий.")
 
             text_overlay_enabled = False
             raw_text_overlay = options.get("text_overlay")
@@ -584,6 +583,7 @@ class SlicingService:
                         use_gpu=use_gpu,
                         use_gpu_finalize=use_gpu_finalize,
                         slice_fps_mode=slice_fps_mode,
+                        banners_by_video=banners_by_video,
                         log=log,
                         cancel_check=cancelled,
                         n_jobs=n_jobs,
@@ -636,6 +636,7 @@ class SlicingService:
                                 use_gpu=use_gpu,
                                 use_gpu_finalize=use_gpu_finalize,
                                 slice_fps_mode=slice_fps_mode,
+                                banners_by_video=banners_by_video,
                                 log=log,
                                 cancel_check=cancelled,
                                 n_jobs=n_jobs,
@@ -675,8 +676,6 @@ class SlicingService:
         except Exception as e:
             self._sink.on_finished(False, str(e).strip() or repr(e))
         finally:
-            if banner_temp is not None:
-                banner_temp.cleanup()
             buf = getattr(self, "_ready_buffer", None)
             if buf is not None:
                 buf.close()

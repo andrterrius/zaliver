@@ -305,6 +305,7 @@ def generate_stitched_video(
     transition_duration: float = DEFAULT_STITCH_TRANSITION_DURATION,
     transition_random: bool = False,
     mute_source_audio: bool = False,
+    banners_by_video: dict | None = None,
 ) -> Optional[str]:
     """
     Склейка: по одному полному клипу из каждого пула частей.
@@ -433,4 +434,5 @@ def generate_stitched_video(
         use_gpu_finalize=use_gpu_finalize,
         text_overlay_cfg=text_overlay_cfg,
         loop_audio=bool(loop_audio),
+        banners_by_video=banners_by_video,
     )
